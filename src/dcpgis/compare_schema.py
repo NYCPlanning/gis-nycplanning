@@ -51,9 +51,8 @@ def main():
             check_field_order=args.strict_order,
         )
     except ValueError as exc:
-        # Dataset/layer couldn't be opened at all -- distinct from exit 1 (comparison
-        # ran and found a mismatch), so scripts can tell "nothing was compared" apart
-        # from "the schema actually changed."
+        # Exit 2 means the comparison couldn't run (e.g. a missing dataset or a bad
+        # reference file), so scripts can tell it apart from exit 1, a schema mismatch.
         print(f"Comparison could not be run: {exc}", file=sys.stderr)
         sys.exit(2)
 

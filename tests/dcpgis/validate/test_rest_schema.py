@@ -120,6 +120,26 @@ def test_service_url_without_layer_raises(requests_made):
         validate_schema.get_dataset_schema(SERVICE_URL)
 
 
+def test_layer_conflicting_with_layer_url_raises(requests_made):
+    with pytest.raises(ValueError, match="conflicts with the layer URL"):
+        validate_schema.get_dataset_schema(f"{SERVICE_URL}/0", layer="CONDO")
+
+
+def test_layer_matching_layer_url_id_is_accepted(requests_made):
+    assert _rows(validate_schema.get_dataset_schema(f"{SERVICE_URL}/0", layer="0")) == EXPECTED_LAYER_ROWS
+
+
+def test_field_entry_without_type_raises(monkeypatch):
+    broken_layer = {**TABLE_JSON, "fields": [{"name": "OBJECTID", "length": None}]}
+
+    def fake_get(url, params=None, timeout=None):
+        return _FakeResponse(broken_layer)
+
+    monkeypatch.setattr(rest_schema.requests, "get", fake_get)
+    with pytest.raises(ValueError, match="without a name or type"):
+        validate_schema.get_dataset_schema(f"{SERVICE_URL}/2")
+
+
 def test_unknown_layer_name_lists_available(requests_made):
     with pytest.raises(ValueError, match="Available: \\['CONDO', 'TAX_LOT_POLYGON'\\]"):
         validate_schema.get_dataset_schema(SERVICE_URL, layer="SUB_LOT")

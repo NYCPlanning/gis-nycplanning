@@ -33,6 +33,24 @@ def test_main_exits_nonzero_on_mismatch(temp_shp_nonzipped, tmp_path, monkeypatc
     assert "ZONEDIST" in capsys.readouterr().out
 
 
+def test_main_exits_with_distinct_code_when_reference_csv_is_malformed(
+    temp_shp_nonzipped, tmp_path, monkeypatch, capsys
+):
+    reference_csv = tmp_path / "reference_schema.csv"
+    reference_csv.write_text("name,type\nZONEDIST,String\n")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["dcpgis-compare-schema", "--test", str(temp_shp_nonzipped), "--reference", str(reference_csv)],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 2
+    assert "missing columns" in capsys.readouterr().err
+
+
 def test_main_exits_with_distinct_code_when_dataset_not_found(tmp_path, monkeypatch, capsys):
     missing_path = tmp_path / "does_not_exist.gdb"
 

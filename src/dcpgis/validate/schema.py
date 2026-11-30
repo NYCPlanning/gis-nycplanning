@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
@@ -7,12 +8,16 @@ from osgeo import ogr
 
 from dcpgis.validate import rest_schema
 
+logger = logging.getLogger(__name__)
+
+SCHEMA_COLUMNS = ["name", "type", "length"]
+_REORDERED_COLUMNS = ["name", "test_position", "reference_position", "shift"]
+
 # Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's own
-# internal schema catalog XML, containing literal esriFieldType* strings.
+# schema XML, with literal esriFieldType* names.
 _GDB_DRIVERS = ("OpenFileGDB", "FileGDB")
 
-# Opt in now to GDAL's exception-based error reporting (ogr.Open() raising instead of
-# returning None on failure), which becomes the default in GDAL 4.0.
+# Make GDAL raise exceptions instead of returning None, as it will by default in GDAL 4.0.
 ogr.UseExceptions()
 
 
@@ -35,17 +40,18 @@ def open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, 
 
 
 def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict] | None:
-    """Return literal Esri field definitions (name, type, length) for a File Geodatabase
-    layer, parsed from its native GetLayerDefinition XML -- the geodatabase's own
-    internal schema catalog, not a separate/cacheable metadata document -- in Esri's own
-    field order (OID and Shape/geometry included as regular entries, unlike GDAL's
-    generic field-defn API where they aren't regular schema properties). Confirmed
-    against a live File Geodatabase: the response is a <DEFeatureClassInfo> document
-    with fields listed as <GPFieldInfoEx><Name>/<FieldType> elements; it does not carry
-    a Length/Precision/Scale value for any field, so length is filled in by the caller.
+    """Return a File Geodatabase layer's fields as {name, type} dicts, in Esri field order.
 
-    Returns None if the XML isn't available or doesn't parse into any fields, so the
-    caller can fall back to GDAL's generic field reporting for the whole layer.
+    Reads the geodatabase's own schema XML (GetLayerDefinition), so types are Esri's
+    literal names and the OID and geometry fields are included. Fields are listed as
+    <GPFieldInfoEx> elements with <Name> and <FieldType>. The XML has no length,
+    precision or scale, so the caller fills in lengths.
+
+    Returns None if the XML can't be read or has no fields, so the caller can fall back
+    to GDAL's field list.
+
+    Raises:
+        ValueError: a field entry has no name or type.
     """
     try:
         sql_lyr = ds.ExecuteSQL(f"GetLayerDefinition {layer_name}")
@@ -72,21 +78,18 @@ def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict
     for field_el in root.iter("GPFieldInfoEx"):
         name_el, type_el = field_el.find("Name"), field_el.find("FieldType")
         if name_el is None or type_el is None or not name_el.text or not type_el.text:
-            continue
+            raise ValueError(f"Field entry without a name or type in the schema XML for layer {layer_name!r}")
         fields.append({"name": name_el.text, "type": type_el.text.removeprefix("esriFieldType")})
 
     return fields or None
 
 
-# Fixed byte-widths for the geodatabase's binary storage format (used only for fields
-# sourced from _get_gdb_field_definitions, which doesn't carry a Length for any field --
-# confirmed empirically, not a parsing gap). Unlike Esri's field *type* vocabulary
-# (which grows over time and is why that translation isn't hardcoded), these are fixed
-# byte-widths defined by the geodatabase storage format itself (a Double is always 8
-# bytes, an Integer always 4) and have been stable since the format's inception.
-# GlobalID/GUID=38 (a "{8-4-4-4-12}" registry-format string, braces included) is the
-# documented Esri convention but hasn't been empirically confirmed against a real
-# GlobalID/GUID field in this session -- no dataset tested so far has one.
+# Fixed byte widths of non-string types in geodatabase storage. The schema XML has no
+# lengths, so these fill them in for geodatabase and REST fields. Field types are read
+# from the data rather than hardcoded, because Esri adds new types; these widths are
+# set by the storage format and don't change.
+# GlobalID/GUID = 38 (a "{8-4-4-4-12}" string, braces included) is Esri's documented
+# width but hasn't been checked against arcpy: no dataset tested so far has one.
 _GDB_FIXED_FIELD_LENGTHS = {
     "OID": 4,
     "SmallInteger": 2,
@@ -106,15 +109,11 @@ def _resolve_gdb_length(field_type: str, declared_length: int | None) -> int | N
     return fixed_length if fixed_length is not None else (declared_length or None)
 
 
-# For non-GDB sources (shapefiles, or a GDB whose native schema catalog is
-# unavailable), only OID/Geometry/Date have a confirmed Esri-fixed length regardless of
-# the field's declared DBF width -- confirmed against live arcpy.ListFields() output on
-# a real shapefile. Numeric fields (Integer/Single/Double) do NOT get a fixed length
-# here: DBF encodes them as ASCII text with a declared, variable digit width, and
-# GDAL's own declared width already matches arcpy's reported length exactly (confirmed
-# against both real shapefile data and a synthetic arcpy-authored test shapefile) --
-# unlike a geodatabase's fixed-width binary storage, there's no type-implied constant
-# to prefer here.
+# Fixed lengths for shapefiles (and a geodatabase whose schema XML can't be read).
+# Checked against arcpy.ListFields() on a real shapefile and one written by arcpy: only
+# OID, Geometry and Date have fixed lengths. A DBF stores numbers as text with a
+# declared width, and GDAL's width already matches arcpy's length, so numeric fields
+# use the declared width.
 _FALLBACK_FIXED_FIELD_LENGTHS = {
     "OID": 4,
     "Geometry": 0,
@@ -123,13 +122,14 @@ _FALLBACK_FIXED_FIELD_LENGTHS = {
 
 
 def _normalize_fallback_type(field_type: str, declared_width: int | None) -> str:
-    """Narrow GDAL's generic field type names toward arcpy's shapefile-reporting
-    conventions. Confirmed against a live, arcpy-authored test shapefile: arcpy never
-    distinguishes Short/Long Integer for a shapefile -- always plain "Integer", even
-    for a wide field GDAL promotes to "Integer64" -- and narrows "Real" to "Single" or
-    "Double" using Esri's documented precision-greater-than-6-digits-means-double
-    threshold (a Real field's declared width is precision + 1, confirmed empirically,
-    so width > 7 corresponds to precision > 6).
+    """Map GDAL's generic type names to the names arcpy reports for a shapefile.
+
+    Checked against arcpy.ListFields() on a shapefile written by arcpy:
+    - arcpy reports every shapefile integer as "Integer", including wide fields GDAL
+      reads as "Integer64".
+    - "Real" becomes "Double" when its declared width is over 7, otherwise "Single".
+      Esri stores more than 6 digits of precision as Double, and a Real field's
+      declared width is its precision + 1.
     """
     if field_type == "Integer64":
         return "Integer"
@@ -144,21 +144,20 @@ def _resolve_fallback_length(field_type: str, declared_width: int | None) -> int
 
 
 def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.DataFrame:
-    """Take a path to a vector dataset (shapefile, File Geodatabase feature class, etc.)
-    and return a pandas dataframe showing the dataset schema.
+    """Return a dataset's schema as a dataframe with one row per field.
 
-    For a File Geodatabase, field types are the literal Esri type names (e.g. "String",
-    "Date", "GlobalID"), read from the geodatabase's own internal schema catalog rather
-    than a hardcoded translation. For other sources (or if that catalog is unavailable),
-    field types fall back to GDAL's own generic type names.
+    File Geodatabase and REST field types are Esri's literal type names (e.g. "String",
+    "Date", "GlobalID"), read from the source's own schema rather than a hardcoded
+    translation. Shapefiles (and a File Geodatabase whose schema XML can't be read) use
+    GDAL's field list, with types mapped to the names arcpy reports.
 
     Args:
         dataset (Union[Path, str]): Dataset to inspect: a path to a shapefile or .gdb
             directory, an ArcGIS REST layer or service URL, or an ArcGIS Online item ID.
         layer (Optional[str]): Name of the layer to inspect, required when `dataset`
             contains multiple layers (a File Geodatabase, REST service URL or item ID;
-            a REST layer can also be given by numeric ID). Ignored for single-layer
-            datasets like shapefiles and REST layer URLs.
+            a REST layer can also be given by numeric ID). Ignored for shapefiles; with a
+            REST layer URL it must be omitted or match the URL's layer ID.
 
     Returns:
         pd.DataFrame: Dataframe of dataset schema information,
@@ -168,7 +167,7 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
         rest_fields = rest_schema.get_rest_layer_fields(str(dataset), layer)
         for f in rest_fields:
             f["length"] = _resolve_gdb_length(f["type"], f["length"])
-        return pd.DataFrame(rest_fields, columns=["name", "type", "length"])
+        return pd.DataFrame(rest_fields, columns=SCHEMA_COLUMNS)
 
     ds, lyr = open_layer(dataset, layer)
 
@@ -182,7 +181,11 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
             }
             for f in esri_fields:
                 f["length"] = _resolve_gdb_length(f["type"], ogr_widths.get(f["name"]))
-            return pd.DataFrame(esri_fields, columns=["name", "type", "length"])
+            return pd.DataFrame(esri_fields, columns=SCHEMA_COLUMNS)
+        logger.warning(
+            f"Could not read the schema XML for {lyr.GetName()!r} in {dataset}; "
+            "falling back to GDAL's field list, whose types and system fields may not match Esri's"
+        )
 
     oid_name = lyr.GetFIDColumn() or "FID"
 
@@ -204,7 +207,7 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
         ftypes.append(field_type)
         flength.append(_resolve_fallback_length(field_type, width))
 
-    return pd.DataFrame(list(zip(fnames, ftypes, flength, strict=True)), columns=["name", "type", "length"])
+    return pd.DataFrame(list(zip(fnames, ftypes, flength, strict=True)), columns=SCHEMA_COLUMNS)
 
 
 def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd.DataFrame:
@@ -218,11 +221,18 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
     Returns:
         pd.DataFrame: Reference schema, in the same shape returned by
             `get_dataset_schema`.
+
+    Raises:
+        ValueError: the CSV is missing one of the schema columns.
     """
     # Check for REST before Path(): on Windows, Path("https://...") turns the slashes into backslashes.
     is_remote = rest_schema.is_rest_url(reference) or rest_schema.is_item_id(reference)
     if not is_remote and Path(reference).suffix.lower() == ".csv":
-        return pd.read_csv(reference)
+        reference_schema = pd.read_csv(reference)
+        missing = [column for column in SCHEMA_COLUMNS if column not in reference_schema.columns]
+        if missing:
+            raise ValueError(f"Reference CSV {reference} is missing columns: {missing}")
+        return reference_schema[SCHEMA_COLUMNS]
 
     return get_dataset_schema(reference, layer=layer)
 
@@ -234,9 +244,7 @@ class SchemaDiff:
     added_fields: pd.DataFrame
     removed_fields: pd.DataFrame
     changed_fields: pd.DataFrame
-    reordered_fields: pd.DataFrame = field(
-        default_factory=lambda: pd.DataFrame(columns=["name", "test_position", "reference_position", "shift"])
-    )
+    reordered_fields: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=_REORDERED_COLUMNS))
 
     @property
     def is_match(self) -> bool:
@@ -292,7 +300,7 @@ def _find_reordered_fields(test_schema: pd.DataFrame, reference_schema: pd.DataF
         if name in reference_name_set and test_positions[name] != reference_positions[name]
     ]
 
-    return pd.DataFrame(reordered, columns=["name", "test_position", "reference_position", "shift"])
+    return pd.DataFrame(reordered, columns=_REORDERED_COLUMNS)
 
 
 def compare_schema(
@@ -305,9 +313,9 @@ def compare_schema(
     """Compare a test dataset's schema against a reference schema.
 
     Args:
-        test (Union[Path, str]): Path to the dataset being vetted.
-        reference (Union[Path, str]): Path to the known-good schema to compare against;
-            either a dataset or a CSV with "name", "type", and "length" columns.
+        test (Union[Path, str]): Dataset being vetted: anything `get_dataset_schema` accepts.
+        reference (Union[Path, str]): Known-good schema to compare against: anything
+            `get_dataset_schema` accepts, or a CSV with "name", "type", and "length" columns.
         test_layer (Optional[str]): Layer name within `test`, if applicable.
         reference_layer (Optional[str]): Layer name within `reference`, if it is a
             dataset.
@@ -360,7 +368,7 @@ def compare_schema(
     reordered_fields = (
         _find_reordered_fields(test_schema, reference_schema)
         if check_field_order
-        else pd.DataFrame(columns=["name", "test_position", "reference_position", "shift"])
+        else pd.DataFrame(columns=_REORDERED_COLUMNS)
     )
 
     return SchemaDiff(

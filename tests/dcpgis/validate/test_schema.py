@@ -1,4 +1,7 @@
+import logging
+
 import pandas as pd
+import pytest
 from osgeo import ogr
 from pandas.testing import assert_frame_equal
 
@@ -6,9 +9,8 @@ from dcpgis.validate import schema as validate_schema
 
 
 def test_get_gdb_schema(temp_gdb_nonzipped):
-    # Confirmed field-by-field against live arcpy.ListFields() output for this exact
-    # fixture (and separately against a real production dataset, MapPLUTO) -- literal
-    # Esri type names and lengths, not GDAL's generic vocabulary.
+    # Matches arcpy.ListFields() for this fixture (also checked on MapPLUTO): Esri's type
+    # names and lengths, not GDAL's generic types.
     expected_schema = pd.DataFrame(
         {
             "name": [
@@ -44,13 +46,15 @@ def test_get_gdb_schema(temp_gdb_nonzipped):
     assert_frame_equal(expected_schema, actual_schema)
 
 
-def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzipped, monkeypatch):
-    # When the geodatabase's native schema catalog can't be read (older/non-standard
-    # GDB, or a request that legitimately fails), get_dataset_schema should still work
-    # via GDAL's generic field reporting rather than raising.
+def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzipped, monkeypatch, caplog):
+    # If the schema XML can't be read, get_dataset_schema uses GDAL's field list instead
+    # of raising, and logs a warning that it did.
     monkeypatch.setattr(validate_schema, "_get_gdb_field_definitions", lambda ds, layer_name: None)
 
-    schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
+    with caplog.at_level(logging.WARNING, logger=validate_schema.__name__):
+        schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
+
+    assert "falling back to GDAL's field list" in caplog.text
 
     assert list(schema["name"]) == [
         "OBJECTID",
@@ -71,11 +75,48 @@ def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzi
     assert by_name.loc["ZONEDIST", "length"] == 15
 
 
+class _FakeFeature:
+    def __init__(self, xml_text):
+        self._xml_text = xml_text
+
+    def GetField(self, index):
+        return self._xml_text
+
+
+class _FakeSqlLayer:
+    def __init__(self, xml_text):
+        self._xml_text = xml_text
+
+    def GetNextFeature(self):
+        return _FakeFeature(self._xml_text)
+
+
+class _FakeDataSource:
+    def __init__(self, xml_text):
+        self._xml_text = xml_text
+
+    def ExecuteSQL(self, sql):
+        return _FakeSqlLayer(self._xml_text)
+
+    def ReleaseResultSet(self, sql_layer):
+        pass
+
+
+def test_gdb_field_without_type_raises():
+    xml_text = (
+        "<DEFeatureClassInfo><GPFieldInfoExs>"
+        "<GPFieldInfoEx><Name>OBJECTID</Name><FieldType>esriFieldTypeOID</FieldType></GPFieldInfoEx>"
+        "<GPFieldInfoEx><Name>ZONEDIST</Name></GPFieldInfoEx>"
+        "</GPFieldInfoExs></DEFeatureClassInfo>"
+    )
+
+    with pytest.raises(ValueError, match="without a name or type"):
+        validate_schema._get_gdb_field_definitions(_FakeDataSource(xml_text), "nyzd_one_row")
+
+
 def test_get_shp_schema(temp_shp_nonzipped):
-    # Confirmed field-by-field against live arcpy.ListFields() output for this exact
-    # fixture. Shapefiles never go through the native-XML path (no Esri schema catalog
-    # exists for that format), but Esri's fixed byte-widths for OID/Geometry/Date still
-    # apply on top of GDAL's generic field reporting.
+    # Matches arcpy.ListFields() for this fixture. Shapefiles have no schema XML, so this
+    # uses GDAL's field list with Esri's fixed lengths for OID, Geometry and Date.
     expected_schema = pd.DataFrame(
         {
             "name": [
@@ -108,10 +149,9 @@ def test_get_shp_schema(temp_shp_nonzipped):
 
 
 def test_normalize_fallback_type_narrows_real_above_width_7_to_double():
-    # Confirmed against live arcpy.ListFields() output (both a real shapefile's
-    # numeric fields and a synthetic arcpy-authored test shapefile): a Real field's
-    # declared width is precision + 1, so width > 7 corresponds to Esri's documented
-    # "precision > 6 digits -> Double" rule.
+    # A Real field's declared width is its precision + 1, so width > 7 matches Esri's
+    # rule that more than 6 digits of precision is stored as Double. Checked against
+    # arcpy.ListFields().
     assert validate_schema._normalize_fallback_type("Real", 8) == "Double"
     assert validate_schema._normalize_fallback_type("Real", 19) == "Double"
 
@@ -122,9 +162,8 @@ def test_normalize_fallback_type_narrows_real_at_or_below_width_7_to_single():
 
 
 def test_normalize_fallback_type_collapses_integer64_to_integer():
-    # Confirmed against live arcpy.ListFields(): arcpy never reports "Long"/Integer64
-    # for a shapefile, even for a wide (10-digit) integer field -- always plain
-    # "Integer", regardless of whether the field was created as Short or Long.
+    # arcpy reports every shapefile integer as "Integer", even a 10-digit field GDAL
+    # reads as Integer64, and whether it was created as Short or Long.
     assert validate_schema._normalize_fallback_type("Integer64", 10) == "Integer"
 
 
@@ -135,12 +174,10 @@ def test_normalize_fallback_type_leaves_other_types_unchanged():
 
 
 def test_get_shp_schema_numeric_fields(tmp_path):
-    # End-to-end check of the Real->Single/Double narrowing and Integer64->Integer
-    # collapse, built with plain osgeo.ogr (not arcpy) so the test suite stays
-    # arcpy-free. Field widths mirror a live arcpy-authored test shapefile confirmed
-    # separately: a narrow Real field (width 7, precision 6) arcpy calls "Single", a
-    # wide one (width 16, precision 15) arcpy calls "Double", and a 10-digit integer
-    # field arcpy still calls plain "Integer" (never "Long"/Integer64).
+    # End-to-end check of the numeric type mapping, built with osgeo.ogr so the tests
+    # don't need arcpy. The widths match a shapefile written by arcpy, which reports a
+    # width-7 Real field as "Single", a width-16 Real field as "Double", and a 10-digit
+    # integer as "Integer".
     shp_path = tmp_path / "numeric_probe.shp"
     ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(str(shp_path))
     lyr = ds.CreateLayer("numeric_probe", geom_type=ogr.wkbPoint)
@@ -179,6 +216,14 @@ def test_load_reference_schema_from_csv(tmp_path):
 
     assert list(schema["name"]) == ["ZONEDIST", "SHAPE"]
     assert list(schema["type"]) == ["String", "Geometry"]
+
+
+def test_load_reference_schema_rejects_csv_missing_a_column(tmp_path):
+    csv_path = tmp_path / "reference_schema.csv"
+    csv_path.write_text("name,type\nZONEDIST,String\n")
+
+    with pytest.raises(ValueError, match=r"missing columns: \['length'\]"):
+        validate_schema.load_reference_schema(csv_path)
 
 
 def test_load_reference_schema_from_dataset(temp_shp_nonzipped):

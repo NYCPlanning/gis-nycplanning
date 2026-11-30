@@ -60,6 +60,8 @@ def _resolve_layer_url(url: str, layer: str | None) -> str:
     """Return a layer URL, from either a layer URL or a service URL plus a layer name or ID."""
     url = url.rstrip("/")
     if _LAYER_URL_PATTERN.search(url):
+        if layer is not None and layer != url.rsplit("/", 1)[1]:
+            raise ValueError(f"Layer {layer!r} conflicts with the layer URL {url}; use the service URL to pick a layer")
         return url
     if not _SERVICE_URL_PATTERN.search(url):
         raise ValueError(f"Not a FeatureServer or MapServer URL: {url}")
@@ -82,8 +84,8 @@ def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
 
     Args:
         source: a layer URL, a service URL, or an ArcGIS Online item ID.
-        layer: a layer name or numeric ID. Required with a service URL or item ID;
-            ignored with a layer URL.
+        layer: a layer name or numeric ID. Required with a service URL or item ID; with a
+            layer URL, it must be omitted or match the URL's layer ID.
 
     Types are the literal esriFieldType* names with the prefix removed, the same
     vocabulary as the File Geodatabase reader. `length` is whatever REST reports and may
@@ -99,10 +101,11 @@ def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
     if "fields" not in definition:
         raise ValueError(f"No field list at {layer_url}; is it a layer or table?")
 
-    fields = [
-        {"name": f["name"], "type": f["type"].removeprefix("esriFieldType"), "length": f.get("length")}
-        for f in definition["fields"]
-    ]
+    fields = []
+    for f in definition["fields"]:
+        if not f.get("name") or not f.get("type"):
+            raise ValueError(f"Field entry without a name or type at {layer_url}: {f}")
+        fields.append({"name": f["name"], "type": f["type"].removeprefix("esriFieldType"), "length": f.get("length")})
 
     if definition.get("geometryType"):
         geometry_name = (definition.get("geometryField") or {}).get("name", "Shape")
