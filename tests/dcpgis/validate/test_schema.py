@@ -7,10 +7,24 @@ from pandas.testing import assert_frame_equal
 
 from dcpgis.validate import schema as validate_schema
 
+BORO_NM_DOMAIN = {
+    "type": "coded",
+    "values": {
+        "Manhattan": "Manhattan",
+        "Bronx": "The Bronx",
+        "Brooklyn": "Brooklyn",
+        "Queens": "Queens",
+        "Staten Island": "Staten Island",
+        "CW": "City-wide",
+        "Other": "NJ/Nassau/Westchester",
+    },
+}
+
 
 def test_get_gdb_schema(temp_gdb_nonzipped):
-    # Matches arcpy.ListFields() for this fixture (also checked on MapPLUTO): Esri's type
-    # names and lengths, not GDAL's generic types.
+    # Names, types and lengths match arcpy.ListFields() for this fixture (also checked on
+    # MapPLUTO). Nullable, alias and domain come from the geodatabase's schema XML; the
+    # ID, geometry and Shape_Length/Area fields have no alias there, so they get their name.
     expected_schema = pd.DataFrame(
         {
             "name": [
@@ -38,12 +52,27 @@ def test_get_gdb_schema(temp_gdb_nonzipped):
                 "Double",
             ],
             "length": [4, 0, 15, 8, 50, 50, 8, 50, 8, 8],
+            "nullable": [False, True, True, True, True, True, True, True, True, True],
+            "alias": [
+                "OBJECTID",
+                "Shape",
+                "ZONEDIST",
+                "Date Added",
+                "SOURCE",
+                "Boro_nm",
+                "DT_EDITED",
+                "EDITOR",
+                "Shape_Length",
+                "Shape_Area",
+            ],
+            "domain": [None, None, None, None, None, "DCMSCLBoro_name_1", None, None, None, None],
+            "domain_definition": [None, None, None, None, None, BORO_NM_DOMAIN, None, None, None, None],
         }
     )
 
     actual_schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
 
-    assert_frame_equal(expected_schema, actual_schema)
+    assert_frame_equal(expected_schema, actual_schema, check_dtype=False)
 
 
 def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzipped, monkeypatch, caplog):
@@ -73,6 +102,13 @@ def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzi
     assert by_name.loc["Shape", "type"] == "Geometry"
     assert by_name.loc["ZONEDIST", "type"] == "String"
     assert by_name.loc["ZONEDIST", "length"] == 15
+    # GDAL's field list reports the same nullable, alias and domain values as the XML.
+    assert not by_name.loc["OBJECTID", "nullable"]
+    assert by_name.loc["ZONEDIST", "nullable"]
+    assert by_name.loc["DT_ADDED", "alias"] == "Date Added"
+    assert by_name.loc["SOURCE", "alias"] == "SOURCE"
+    assert by_name.loc["Boro_nm", "domain"] == "DCMSCLBoro_name_1"
+    assert by_name.loc["Boro_nm", "domain_definition"] == BORO_NM_DOMAIN
 
 
 class _FakeFeature:
@@ -140,12 +176,16 @@ def test_get_shp_schema(temp_shp_nonzipped):
                 "String",
             ],
             "length": [4, 0, 15, 8, 50, 50, 8, 50],
+            # No numeric fields here, so no precision or scale. A shapefile has no
+            # nullable, alias or domain columns.
+            "precision": [None] * 8,
+            "scale": [None] * 8,
         }
     )
 
     actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
 
-    assert_frame_equal(expected_schema, actual_schema)
+    assert_frame_equal(expected_schema, actual_schema, check_dtype=False)
 
 
 def test_normalize_fallback_type_narrows_real_above_width_7_to_double():
@@ -206,6 +246,10 @@ def test_get_shp_schema_numeric_fields(tmp_path):
     assert schema.loc["DoubleFld", "length"] == 16
     assert schema.loc["LongFld", "type"] == "Integer"
     assert schema.loc["LongFld", "length"] == 10
+    # Precision and scale are the DBF width and decimal places (not yet checked against arcpy).
+    assert (schema.loc["FloatFld", "precision"], schema.loc["FloatFld", "scale"]) == (7, 2)
+    assert (schema.loc["DoubleFld", "precision"], schema.loc["DoubleFld", "scale"]) == (16, 4)
+    assert (schema.loc["LongFld", "precision"], schema.loc["LongFld", "scale"]) == (10, 0)
 
 
 def test_load_reference_schema_from_csv(tmp_path):
@@ -267,8 +311,75 @@ def test_compare_schema_detects_added_removed_and_changed_fields(temp_shp_nonzip
     assert list(diff.added_fields["name"]) == ["EDITOR"]
     assert list(diff.removed_fields["name"]) == ["NOTES"]
     assert list(diff.changed_fields["name"]) == ["ZONEDIST"]
-    assert diff.changed_fields.loc[0, "length_test"] == zonedist_length
-    assert diff.changed_fields.loc[0, "length_reference"] == zonedist_length - 5
+    assert diff.changed_fields.to_dict("records") == [
+        {"name": "ZONEDIST", "property": "length", "test": zonedist_length, "reference": zonedist_length - 5}
+    ]
+
+
+def _gdb_schema_frame(**overrides):
+    """A one-field schema with every geodatabase column, for diff_schemas tests."""
+    record = {
+        "name": "BORO",
+        "type": "String",
+        "length": 1,
+        "nullable": True,
+        "alias": "Borough",
+        "domain": "D_BORO",
+        "domain_definition": {"type": "coded", "values": {"1": "Manhattan"}},
+    }
+    return pd.DataFrame([{**record, **overrides}])
+
+
+@pytest.mark.parametrize(
+    ("prop", "test_value", "reference_value"),
+    [
+        ("nullable", False, True),
+        ("alias", "Boro", "Borough"),
+        ("domain", None, "D_BORO"),
+        (
+            "domain_definition",
+            {"type": "coded", "values": {"1": "Manhattan", "2": "Bronx"}},
+            {"type": "coded", "values": {"1": "Manhattan"}},
+        ),
+    ],
+)
+def test_diff_schemas_reports_each_changed_property(prop, test_value, reference_value):
+    test = _gdb_schema_frame(**{prop: test_value})
+    reference = _gdb_schema_frame(**{prop: reference_value})
+
+    diff = validate_schema.diff_schemas(test, reference)
+
+    assert diff.changed_fields.to_dict("records") == [
+        {"name": "BORO", "property": prop, "test": test_value, "reference": reference_value}
+    ]
+
+
+def test_diff_schemas_skips_nullable_and_alias_when_one_side_is_empty():
+    test = _gdb_schema_frame(nullable=None, alias=None)
+    reference = _gdb_schema_frame(nullable=False, alias="Something else")
+
+    assert validate_schema.diff_schemas(test, reference).is_match
+
+
+def test_diff_schemas_compares_only_properties_both_schemas_have(temp_shp_nonzipped, temp_gdb_nonzipped):
+    # A shapefile has precision/scale but no nullable/alias/domain; a geodatabase the
+    # reverse. Only type and length can differ between them.
+    diff = validate_schema.compare_schema(
+        test=temp_shp_nonzipped, reference=temp_gdb_nonzipped, reference_layer="nyzd_one_row"
+    )
+
+    assert set(diff.changed_fields["property"]) <= {"type", "length"}
+
+
+def test_csv_reference_keeps_property_columns_and_drops_domain_definition(temp_gdb_nonzipped, tmp_path):
+    schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
+    csv_path = tmp_path / "reference_schema.csv"
+    schema.to_csv(csv_path, index=False)
+
+    reference = validate_schema.load_reference_schema(csv_path)
+
+    assert list(reference.columns) == ["name", "type", "length", "nullable", "alias", "domain"]
+    assert validate_schema.diff_schemas(schema, reference).is_match
 
 
 def test_compare_schema_field_name_case_always_matters(temp_shp_nonzipped, tmp_path):

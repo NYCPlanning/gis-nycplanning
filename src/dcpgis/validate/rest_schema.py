@@ -79,8 +79,23 @@ def _resolve_layer_url(url: str, layer: str | None) -> str:
     return f"{url}/{matches[0]}"
 
 
+def _get_domain_definition(domain: dict) -> dict:
+    """Convert a REST field domain to the definition form schema.SCHEMA_COLUMNS describes.
+
+    Raises:
+        ValueError: the domain is neither a coded-value nor a range domain.
+    """
+    if domain.get("type") == "codedValue":
+        return {"type": "coded", "values": {str(value["code"]): value["name"] for value in domain["codedValues"]}}
+    if domain.get("type") == "range":
+        low, high = domain["range"]
+        return {"type": "range", "min": float(low), "max": float(high)}
+    raise ValueError(f"Unsupported REST domain type {domain.get('type')!r} for domain {domain.get('name')!r}")
+
+
 def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
-    """Return a REST layer's fields as {name, type, length} dicts, in service order.
+    """Return a REST layer's fields, in service order, as dicts with name, type, length,
+    nullable, alias, domain and domain_definition.
 
     Args:
         source: a layer URL, a service URL, or an ArcGIS Online item ID.
@@ -89,11 +104,11 @@ def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
 
     Types are the literal esriFieldType* names with the prefix removed, the same
     vocabulary as the File Geodatabase reader. `length` is whatever REST reports and may
-    be None; the caller fills in fixed lengths.
+    be None; the caller fills in fixed lengths. A field without an alias gets its name.
 
     REST doesn't list geometry as a field, so a Geometry row is added after the ObjectID
     field (the usual geodatabase order). Its position is a guess, which matters only
-    when field order is checked.
+    when field order is checked, and its nullability isn't reported.
     """
     url = resolve_item_url(source) if is_item_id(source) else source
     layer_url = _resolve_layer_url(url, layer)
@@ -105,11 +120,33 @@ def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
     for f in definition["fields"]:
         if not f.get("name") or not f.get("type"):
             raise ValueError(f"Field entry without a name or type at {layer_url}: {f}")
-        fields.append({"name": f["name"], "type": f["type"].removeprefix("esriFieldType"), "length": f.get("length")})
+        domain = f.get("domain")
+        fields.append(
+            {
+                "name": f["name"],
+                "type": f["type"].removeprefix("esriFieldType"),
+                "length": f.get("length"),
+                "nullable": f.get("nullable"),
+                "alias": f.get("alias") or f["name"],
+                "domain": domain.get("name") if domain else None,
+                "domain_definition": _get_domain_definition(domain) if domain else None,
+            }
+        )
 
     if definition.get("geometryType"):
         geometry_name = (definition.get("geometryField") or {}).get("name", "Shape")
         oid_index = next((i for i, f in enumerate(fields) if f["type"] == "OID"), -1)
-        fields.insert(oid_index + 1, {"name": geometry_name, "type": "Geometry", "length": None})
+        fields.insert(
+            oid_index + 1,
+            {
+                "name": geometry_name,
+                "type": "Geometry",
+                "length": None,
+                "nullable": None,
+                "alias": geometry_name,
+                "domain": None,
+                "domain_definition": None,
+            },
+        )
 
     return fields

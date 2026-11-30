@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 import requests
 
@@ -8,18 +9,46 @@ SERVICE_URL = "https://services.example.com/arcgis/rest/services/demo/FeatureSer
 ITEM_ID = "0123456789abcdef0123456789abcdef"
 
 # Shaped like the public DTM service's responses: no "geometryField" key, Date fields
-# report length 8, other non-string types report no length.
+# report length 8, other non-string types report no length, and every field reports
+# nullable and alias. DTM has no domains; the domains here follow Esri's REST format.
 SERVICE_JSON = {"layers": [{"id": 0, "name": "TAX_LOT_POLYGON"}], "tables": [{"id": 2, "name": "CONDO"}]}
+BORO_DOMAIN = {
+    "type": "codedValue",
+    "name": "D_BORO",
+    "codedValues": [{"name": "Manhattan", "code": "1"}, {"name": "Bronx", "code": "2"}],
+}
+LOT_DOMAIN = {"type": "range", "name": "LotRange", "range": [1, 9999]}
 LAYER_JSON = {
     "id": 0,
     "name": "TAX_LOT_POLYGON",
     "geometryType": "esriGeometryPolygon",
     "fields": [
-        {"name": "OBJECTID", "type": "esriFieldTypeOID", "length": None},
-        {"name": "BBL", "type": "esriFieldTypeString", "length": 10},
-        {"name": "LOT", "type": "esriFieldTypeSmallInteger", "length": None},
-        {"name": "CREATED_DATE", "type": "esriFieldTypeDate", "length": 8},
-        {"name": "Shape__Area", "type": "esriFieldTypeDouble", "length": None},
+        {"name": "OBJECTID", "type": "esriFieldTypeOID", "length": None, "nullable": False, "alias": "OBJECTID"},
+        {
+            "name": "BORO",
+            "type": "esriFieldTypeString",
+            "length": 1,
+            "nullable": True,
+            "alias": "Borough",
+            "domain": BORO_DOMAIN,
+        },
+        {"name": "BBL", "type": "esriFieldTypeString", "length": 10, "nullable": True, "alias": "BBL"},
+        {
+            "name": "LOT",
+            "type": "esriFieldTypeSmallInteger",
+            "length": None,
+            "nullable": True,
+            "alias": "LOT",
+            "domain": LOT_DOMAIN,
+        },
+        {"name": "CREATED_DATE", "type": "esriFieldTypeDate", "length": 8, "nullable": True},
+        {
+            "name": "Shape__Area",
+            "type": "esriFieldTypeDouble",
+            "length": None,
+            "nullable": True,
+            "alias": "Shape__Area",
+        },
     ],
 }
 TABLE_JSON = {
@@ -39,6 +68,7 @@ ROUTES = {
 EXPECTED_LAYER_ROWS = [
     ["OBJECTID", "OID", 4],
     ["Shape", "Geometry", 0],
+    ["BORO", "String", 1],
     ["BBL", "String", 10],
     ["LOT", "SmallInteger", 2],
     ["CREATED_DATE", "Date", 8],
@@ -71,7 +101,38 @@ def requests_made(monkeypatch):
 
 
 def _rows(schema):
-    return schema.values.tolist()
+    return schema[["name", "type", "length"]].values.tolist()
+
+
+def test_rest_schema_has_geodatabase_columns(requests_made):
+    schema = validate_schema.get_dataset_schema(f"{SERVICE_URL}/0")
+
+    assert list(schema.columns) == ["name", "type", "length", "nullable", "alias", "domain", "domain_definition"]
+
+
+def test_rest_reports_nullable_alias_and_domains(requests_made):
+    schema = validate_schema.get_dataset_schema(f"{SERVICE_URL}/0").set_index("name")
+
+    assert not schema.loc["OBJECTID", "nullable"]
+    assert schema.loc["BBL", "nullable"]
+    assert schema.loc["BORO", "alias"] == "Borough"
+    assert schema.loc["CREATED_DATE", "alias"] == "CREATED_DATE"  # no alias reported, so the name
+    assert schema.loc["BORO", "domain"] == "D_BORO"
+    assert schema.loc["BORO", "domain_definition"] == {"type": "coded", "values": {"1": "Manhattan", "2": "Bronx"}}
+    assert schema.loc["LOT", "domain_definition"] == {"type": "range", "min": 1.0, "max": 9999.0}
+    assert schema.loc["BBL", "domain"] is None
+    assert pd.isna(schema.loc["Shape", "nullable"])  # REST doesn't report geometry nullability
+
+
+def test_rest_coded_domain_codes_become_strings():
+    domain = {"type": "codedValue", "name": "DCPI_Status", "codedValues": [{"name": "Adopted", "code": 0}]}
+
+    assert rest_schema._get_domain_definition(domain) == {"type": "coded", "values": {"0": "Adopted"}}
+
+
+def test_unsupported_rest_domain_type_raises():
+    with pytest.raises(ValueError, match="Unsupported REST domain type 'inherited'"):
+        rest_schema._get_domain_definition({"type": "inherited", "name": "X"})
 
 
 def test_layer_url(requests_made):

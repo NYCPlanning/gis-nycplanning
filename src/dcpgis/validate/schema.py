@@ -1,6 +1,8 @@
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 import pandas as pd
@@ -10,8 +12,39 @@ from dcpgis.validate import rest_schema
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_COLUMNS = ["name", "type", "length"]
+# Every column a schema can have, in order. A reader includes only the properties its
+# source reports, and compare_schema compares a property only when both schemas have it.
+#
+# domain_definition holds the domain itself, in the same form for every source:
+#   coded: {"type": "coded", "values": {code: description}}, with codes as strings
+#   range: {"type": "range", "min": float, "max": float}
+SCHEMA_COLUMNS = [
+    "name",
+    "type",
+    "length",
+    "nullable",
+    "precision",
+    "scale",
+    "alias",
+    "domain",
+    "domain_definition",
+]
+_REQUIRED_COLUMNS = ["name", "type", "length"]
+_INTEGER_COLUMNS = ["length", "precision", "scale"]
+_OBJECT_COLUMNS = ["alias", "domain", "domain_definition"]
+
+# What each source reports. REST reports the same properties as a geodatabase. A
+# shapefile has no nullability, aliases or domains, but its DBF records numeric width
+# and decimal places.
+_GDB_COLUMNS = ["name", "type", "length", "nullable", "alias", "domain", "domain_definition"]
+_SHAPEFILE_COLUMNS = ["name", "type", "length", "precision", "scale"]
+
+# Properties where an empty value means the source didn't say, so they aren't compared.
+# For the others, empty is a real value: no domain, or no precision for a text field.
+_EMPTY_MEANS_UNKNOWN = {"nullable", "alias"}
+
 _REORDERED_COLUMNS = ["name", "test_position", "reference_position", "shift"]
+_CHANGED_COLUMNS = ["name", "property", "test", "reference"]
 
 # Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's own
 # schema XML, with literal esriFieldType* names.
@@ -40,12 +73,15 @@ def open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, 
 
 
 def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict] | None:
-    """Return a File Geodatabase layer's fields as {name, type} dicts, in Esri field order.
+    """Return a File Geodatabase layer's fields as {name, type, nullable, alias, domain}
+    dicts, in Esri field order.
 
     Reads the geodatabase's own schema XML (GetLayerDefinition), so types are Esri's
-    literal names and the OID and geometry fields are included. Fields are listed as
-    <GPFieldInfoEx> elements with <Name> and <FieldType>. The XML has no length,
-    precision or scale, so the caller fills in lengths.
+    literal names and the OID and geometry fields are included. Each field is a
+    <GPFieldInfoEx> element with <Name>, <FieldType>, <IsNullable>, and, when set,
+    <AliasName> and <DomainName>. A field without an alias gets its name as the alias,
+    as arcpy reports it. The XML has no length, precision or scale, so the caller fills
+    in lengths.
 
     Returns None if the XML can't be read or has no fields, so the caller can fall back
     to GDAL's field list.
@@ -76,12 +112,39 @@ def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict
 
     fields = []
     for field_el in root.iter("GPFieldInfoEx"):
-        name_el, type_el = field_el.find("Name"), field_el.find("FieldType")
-        if name_el is None or type_el is None or not name_el.text or not type_el.text:
+        name, field_type = field_el.findtext("Name"), field_el.findtext("FieldType")
+        if not name or not field_type:
             raise ValueError(f"Field entry without a name or type in the schema XML for layer {layer_name!r}")
-        fields.append({"name": name_el.text, "type": type_el.text.removeprefix("esriFieldType")})
+        is_nullable = field_el.findtext("IsNullable")
+        fields.append(
+            {
+                "name": name,
+                "type": field_type.removeprefix("esriFieldType"),
+                "nullable": None if is_nullable is None else is_nullable == "true",
+                "alias": field_el.findtext("AliasName") or name,
+                "domain": field_el.findtext("DomainName") or None,
+            }
+        )
 
     return fields or None
+
+
+def _get_gdal_domain_definition(ds: ogr.DataSource, domain_name: str) -> dict:
+    """Return a geodatabase domain's definition, in the form described at SCHEMA_COLUMNS.
+
+    Raises:
+        ValueError: the domain isn't defined in the dataset, or isn't coded or range.
+    """
+    domain = ds.GetFieldDomain(domain_name)
+    if domain is None:
+        raise ValueError(f"Field domain {domain_name!r} is assigned to a field but not defined in the dataset")
+
+    domain_type = domain.GetDomainType()
+    if domain_type == ogr.OFDT_CODED:
+        return {"type": "coded", "values": {str(code): label for code, label in domain.GetEnumeration().items()}}
+    if domain_type == ogr.OFDT_RANGE:
+        return {"type": "range", "min": domain.GetMinAsDouble(), "max": domain.GetMaxAsDouble()}
+    raise ValueError(f"Field domain {domain_name!r} is neither a coded-value nor a range domain")
 
 
 # Fixed byte widths of non-string types in geodatabase storage. The schema XML has no
@@ -120,6 +183,10 @@ _FALLBACK_FIXED_FIELD_LENGTHS = {
     "Date": 8,
 }
 
+# Types whose DBF width and decimal places are reported as precision and scale. Not yet
+# checked against arcpy.ListFields().
+_FALLBACK_NUMERIC_TYPES = ("Integer", "Single", "Double")
+
 
 def _normalize_fallback_type(field_type: str, declared_width: int | None) -> str:
     """Map GDAL's generic type names to the names arcpy reports for a shapefile.
@@ -143,6 +210,25 @@ def _resolve_fallback_length(field_type: str, declared_width: int | None) -> int
     return fixed_length if fixed_length is not None else (declared_width or None)
 
 
+def _normalize_types(schema: pd.DataFrame) -> pd.DataFrame:
+    """Give every schema the same column types, whichever reader or file it came from:
+    nullable integers for lengths, nullable booleans, and None (not NaN) for empty text."""
+    for column in _INTEGER_COLUMNS:
+        if column in schema:
+            schema[column] = schema[column].astype("Int64")
+    if "nullable" in schema:
+        schema["nullable"] = schema["nullable"].astype("boolean")
+    for column in _OBJECT_COLUMNS:
+        if column in schema:
+            schema[column] = schema[column].astype(object).where(schema[column].notna(), None)
+    return schema
+
+
+def _to_schema_frame(records: list[dict], columns: list[str]) -> pd.DataFrame:
+    """Build a schema dataframe holding `columns`, in SCHEMA_COLUMNS order."""
+    return _normalize_types(pd.DataFrame(records, columns=[c for c in SCHEMA_COLUMNS if c in columns]))
+
+
 def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.DataFrame:
     """Return a dataset's schema as a dataframe with one row per field.
 
@@ -150,6 +236,11 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
     "Date", "GlobalID"), read from the source's own schema rather than a hardcoded
     translation. Shapefiles (and a File Geodatabase whose schema XML can't be read) use
     GDAL's field list, with types mapped to the names arcpy reports.
+
+    The columns depend on what the source reports (see SCHEMA_COLUMNS):
+    - File Geodatabase and REST: name, type, length, nullable, alias, domain,
+      domain_definition.
+    - Shapefile: name, type, length, precision, scale.
 
     Args:
         dataset (Union[Path, str]): Dataset to inspect: a path to a shapefile or .gdb
@@ -160,18 +251,18 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
             REST layer URL it must be omitted or match the URL's layer ID.
 
     Returns:
-        pd.DataFrame: Dataframe of dataset schema information,
-            listing column names, data types, and data lengths.
+        pd.DataFrame: Dataframe of dataset schema information, one row per field.
     """
     if rest_schema.is_rest_url(dataset) or rest_schema.is_item_id(dataset):
         rest_fields = rest_schema.get_rest_layer_fields(str(dataset), layer)
         for f in rest_fields:
             f["length"] = _resolve_gdb_length(f["type"], f["length"])
-        return pd.DataFrame(rest_fields, columns=SCHEMA_COLUMNS)
+        return _to_schema_frame(rest_fields, _GDB_COLUMNS)
 
     ds, lyr = open_layer(dataset, layer)
+    is_gdb = ds.GetDriver().GetName() in _GDB_DRIVERS
 
-    if ds.GetDriver().GetName() in _GDB_DRIVERS:
+    if is_gdb:
         esri_fields = _get_gdb_field_definitions(ds, lyr.GetName())
         if esri_fields is not None:
             defn = lyr.GetLayerDefn()
@@ -181,41 +272,63 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
             }
             for f in esri_fields:
                 f["length"] = _resolve_gdb_length(f["type"], ogr_widths.get(f["name"]))
-            return pd.DataFrame(esri_fields, columns=SCHEMA_COLUMNS)
+                f["domain_definition"] = _get_gdal_domain_definition(ds, f["domain"]) if f["domain"] else None
+            return _to_schema_frame(esri_fields, _GDB_COLUMNS)
         logger.warning(
             f"Could not read the schema XML for {lyr.GetName()!r} in {dataset}; "
             "falling back to GDAL's field list, whose types and system fields may not match Esri's"
         )
 
     oid_name = lyr.GetFIDColumn() or "FID"
-
-    fnames = [oid_name]
-    ftypes = ["OID"]
-    flength = [_resolve_fallback_length("OID", None)]
-
-    if lyr.GetGeomType() != ogr.wkbNone:
-        fnames.append("Shape")
-        ftypes.append("Geometry")
-        flength.append(_resolve_fallback_length("Geometry", None))
+    records: list[dict[str, Any]] = [
+        {"name": oid_name, "type": "OID", "length": _resolve_fallback_length("OID", None), "nullable": False}
+    ]
 
     defn = lyr.GetLayerDefn()
+    if lyr.GetGeomType() != ogr.wkbNone:
+        geometry_nullable = bool(defn.GetGeomFieldDefn(0).IsNullable()) if defn.GetGeomFieldCount() else None
+        records.append(
+            {
+                "name": "Shape",
+                "type": "Geometry",
+                "length": _resolve_fallback_length("Geometry", None),
+                "nullable": geometry_nullable,
+            }
+        )
+
     for i in range(defn.GetFieldCount()):
         fld = defn.GetFieldDefn(i)
         width = fld.GetWidth()
         field_type = _normalize_fallback_type(ogr.GetFieldTypeName(fld.GetType()), width)
-        fnames.append(fld.GetName())
-        ftypes.append(field_type)
-        flength.append(_resolve_fallback_length(field_type, width))
+        is_numeric = field_type in _FALLBACK_NUMERIC_TYPES
+        domain = fld.GetDomainName() or None
+        records.append(
+            {
+                "name": fld.GetName(),
+                "type": field_type,
+                "length": _resolve_fallback_length(field_type, width),
+                "nullable": bool(fld.IsNullable()),
+                "precision": width if is_numeric else None,
+                "scale": fld.GetPrecision() if is_numeric else None,
+                "alias": fld.GetAlternativeName() or fld.GetName(),
+                "domain": domain,
+                "domain_definition": _get_gdal_domain_definition(ds, domain) if domain else None,
+            }
+        )
 
-    return pd.DataFrame(list(zip(fnames, ftypes, flength, strict=True)), columns=SCHEMA_COLUMNS)
+    for record in records:
+        record.setdefault("alias", record["name"])
+
+    return _to_schema_frame(records, _GDB_COLUMNS if is_gdb else _SHAPEFILE_COLUMNS)
 
 
 def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd.DataFrame:
     """Load a reference schema to compare a dataset against.
 
     Args:
-        reference (Union[Path, str]): A CSV with "name", "type", and "length" columns,
-            or any dataset `get_dataset_schema` accepts (including REST URLs).
+        reference (Union[Path, str]): A CSV with at least "name", "type", and "length"
+            columns (and optionally any other SCHEMA_COLUMNS except domain_definition,
+            which a CSV can't hold), or any dataset `get_dataset_schema` accepts.
         layer (Optional[str]): Layer name within `reference`, if it is a dataset.
 
     Returns:
@@ -223,23 +336,28 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
             `get_dataset_schema`.
 
     Raises:
-        ValueError: the CSV is missing one of the schema columns.
+        ValueError: the CSV is missing a required column.
     """
     # Check for REST before Path(): on Windows, Path("https://...") turns the slashes into backslashes.
     is_remote = rest_schema.is_rest_url(reference) or rest_schema.is_item_id(reference)
     if not is_remote and Path(reference).suffix.lower() == ".csv":
         reference_schema = pd.read_csv(reference)
-        missing = [column for column in SCHEMA_COLUMNS if column not in reference_schema.columns]
+        missing = [column for column in _REQUIRED_COLUMNS if column not in reference_schema.columns]
         if missing:
             raise ValueError(f"Reference CSV {reference} is missing columns: {missing}")
-        return reference_schema[SCHEMA_COLUMNS]
+        columns = [c for c in SCHEMA_COLUMNS if c in reference_schema.columns and c != "domain_definition"]
+        return _normalize_types(reference_schema[columns].copy())
 
     return get_dataset_schema(reference, layer=layer)
 
 
 @dataclass
 class SchemaDiff:
-    """Result of comparing a test dataset's schema against a reference schema."""
+    """Result of comparing a test dataset's schema against a reference schema.
+
+    `changed_fields` has one row per changed property of a field present in both
+    schemas: name, property, test value, reference value.
+    """
 
     added_fields: pd.DataFrame
     removed_fields: pd.DataFrame
@@ -271,9 +389,7 @@ class SchemaDiff:
                 f"{self.removed_fields.to_string(index=False)}"
             )
         if not self.changed_fields.empty:
-            sections.append(
-                f"Fields with mismatched type or length:\n{self.changed_fields.to_string(index=False)}"
-            )
+            sections.append(f"Fields with changed properties:\n{self.changed_fields.to_string(index=False)}")
         if not self.reordered_fields.empty:
             sections.append(f"Fields with changed positions:\n{self.reordered_fields.to_string(index=False)}")
 
@@ -303,6 +419,72 @@ def _find_reordered_fields(test_schema: pd.DataFrame, reference_schema: pd.DataF
     return pd.DataFrame(reordered, columns=_REORDERED_COLUMNS)
 
 
+def _plain_value(value: Any) -> Any:
+    """Turn pandas/numpy scalars into plain Python values, with None for empty."""
+    if value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return value.item() if hasattr(value, "item") else value
+
+
+def diff_schemas(
+    test_schema: pd.DataFrame, reference_schema: pd.DataFrame, check_field_order: bool = False
+) -> SchemaDiff:
+    """Compare two schema dataframes, as returned by `get_dataset_schema`.
+
+    A property is compared only when both schemas have its column. Two empty values
+    match, and an empty value against a set one is a change, except for nullable and
+    alias, where empty means the source didn't say, so it's skipped.
+    """
+    merged = test_schema.merge(
+        reference_schema,
+        on="name",
+        how="outer",
+        suffixes=("_test", "_reference"),
+        indicator=True,
+    )
+
+    added_fields = (
+        merged.loc[merged["_merge"] == "left_only", ["name", "type_test", "length_test"]]
+        .rename(columns={"type_test": "type", "length_test": "length"})
+        .sort_values("name")
+        .reset_index(drop=True)
+    )
+
+    removed_fields = (
+        merged.loc[merged["_merge"] == "right_only", ["name", "type_reference", "length_reference"]]
+        .rename(columns={"type_reference": "type", "length_reference": "length"})
+        .sort_values("name")
+        .reset_index(drop=True)
+    )
+
+    compared = [c for c in SCHEMA_COLUMNS[1:] if c in test_schema.columns and c in reference_schema.columns]
+    changes = []
+    for _, row in merged.loc[merged["_merge"] == "both"].sort_values("name").iterrows():
+        for prop in compared:
+            test_value = _plain_value(row[f"{prop}_test"])
+            reference_value = _plain_value(row[f"{prop}_reference"])
+            if prop in _EMPTY_MEANS_UNKNOWN and (test_value is None or reference_value is None):
+                continue
+            if test_value != reference_value:
+                changes.append(
+                    {"name": row["name"], "property": prop, "test": test_value, "reference": reference_value}
+                )
+    changed_fields = pd.DataFrame(changes, columns=_CHANGED_COLUMNS)
+
+    reordered_fields = (
+        _find_reordered_fields(test_schema, reference_schema)
+        if check_field_order
+        else pd.DataFrame(columns=_REORDERED_COLUMNS)
+    )
+
+    return SchemaDiff(
+        added_fields=added_fields,
+        removed_fields=removed_fields,
+        changed_fields=changed_fields,
+        reordered_fields=reordered_fields,
+    )
+
+
 def compare_schema(
     test: Path | str,
     reference: Path | str,
@@ -328,52 +510,4 @@ def compare_schema(
     """
     test_schema = get_dataset_schema(test, layer=test_layer)
     reference_schema = load_reference_schema(reference, layer=reference_layer)
-
-    merged = test_schema.merge(
-        reference_schema,
-        on="name",
-        how="outer",
-        suffixes=("_test", "_reference"),
-        indicator=True,
-    )
-
-    added_fields = (
-        merged.loc[merged["_merge"] == "left_only", ["name", "type_test", "length_test"]]
-        .rename(columns={"type_test": "type", "length_test": "length"})
-        .sort_values("name")
-        .reset_index(drop=True)
-    )
-
-    removed_fields = (
-        merged.loc[merged["_merge"] == "right_only", ["name", "type_reference", "length_reference"]]
-        .rename(columns={"type_reference": "type", "length_reference": "length"})
-        .sort_values("name")
-        .reset_index(drop=True)
-    )
-
-    both = merged.loc[merged["_merge"] == "both"].copy()
-    type_mismatch = both["type_test"] != both["type_reference"]
-    both_lengths_missing = both["length_test"].isna() & both["length_reference"].isna()
-    length_mismatch = ~both_lengths_missing & (both["length_test"] != both["length_reference"])
-
-    changed_fields = (
-        both.loc[
-            type_mismatch | length_mismatch,
-            ["name", "type_test", "type_reference", "length_test", "length_reference"],
-        ]
-        .sort_values("name")
-        .reset_index(drop=True)
-    )
-
-    reordered_fields = (
-        _find_reordered_fields(test_schema, reference_schema)
-        if check_field_order
-        else pd.DataFrame(columns=_REORDERED_COLUMNS)
-    )
-
-    return SchemaDiff(
-        added_fields=added_fields,
-        removed_fields=removed_fields,
-        changed_fields=changed_fields,
-        reordered_fields=reordered_fields,
-    )
+    return diff_schemas(test_schema, reference_schema, check_field_order=check_field_order)
