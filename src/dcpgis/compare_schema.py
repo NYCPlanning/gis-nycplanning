@@ -7,8 +7,8 @@ COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
     CLIArgument(
         name_or_flag="--test",
         required=True,
-        help_msg="Dataset being vetted: a shapefile or .gdb path, an ArcGIS REST layer or service URL, "
-        "or an ArcGIS Online item ID.",
+        help_msg="Dataset being vetted: a shapefile or .gdb path, the full path to an OS-authentication "
+        ".sde connection file, an ArcGIS REST layer or service URL, or an ArcGIS Online item ID.",
     ),
     CLIArgument(
         name_or_flag="--reference",
@@ -20,7 +20,7 @@ COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
         name_or_flag="--test-layer",
         required=False,
         help_msg="Layer within --test, for a multi-layer source: a File Geodatabase, REST service URL "
-        "or item ID. REST layers also accept a numeric ID.",
+        "or item ID (REST layers also accept a numeric ID), or an .sde file (SCHEMA.TABLE).",
     ),
     CLIArgument(
         name_or_flag="--reference-layer",

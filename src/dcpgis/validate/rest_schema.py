@@ -103,7 +103,7 @@ def get_rest_layer_fields(source: str, layer: str | None = None) -> list[dict]:
             layer URL, it must be omitted or match the URL's layer ID.
 
     Types are the literal esriFieldType* names with the prefix removed, the same
-    vocabulary as the File Geodatabase reader. `length` is whatever REST reports and may
+    vocabulary as the File Geodatabase reader. `length` is the length REST reports, which may
     be None; the caller fills in fixed lengths. A field without an alias gets its name.
 
     REST doesn't list geometry as a field, so a Geometry row is added after the ObjectID

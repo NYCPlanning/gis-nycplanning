@@ -2,6 +2,31 @@ import pytest
 
 from dcpgis.compare_schema import main
 from dcpgis.validate import schema as validate_schema
+from tests.dcpgis.validate.test_sde_readonly import OS_AUTH_PROPERTIES, _sde_file, _with
+
+
+def test_main_refuses_a_database_login_connection_file(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
+    properties = [*_with(OS_AUTH_PROPERTIES, AUTHENTICATION_MODE="DBMS"), ("PASSWORD", b"\x01\x02")]
+    connection_file = _sde_file(tmp_path, properties, name="database_login.sde")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "dcpgis-compare-schema",
+            "--test",
+            str(connection_file),
+            "--test-layer",
+            "MAPS.Lots",
+            "--reference",
+            str(temp_shp_nonzipped),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 2
+    assert "operating system authentication" in capsys.readouterr().err
 
 
 def test_main_exits_zero_on_match(temp_shp_nonzipped, monkeypatch, capsys):

@@ -20,7 +20,14 @@ def get_record_count_comparison(
 
     Returns:
         tuple[int, int]: Record counts for dataset_1 and dataset_2.
+
+    Raises:
+        ValueError: a dataset is an SDE connection file, which isn't supported yet.
     """
+    for dataset in (dataset_1, dataset_2):
+        if str(dataset).lower().endswith(".sde"):
+            raise ValueError(f"Record counts aren't supported for SDE yet: {dataset}")
+
     _ds_1, lyr_1 = open_layer(dataset_1, layer_1)
     _ds_2, lyr_2 = open_layer(dataset_2, layer_2)
 

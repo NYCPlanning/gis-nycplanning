@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 import pandas as pd
 from osgeo import ogr
 
-from dcpgis.validate import rest_schema
+from dcpgis.validate import rest_schema, sde_readonly
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +33,10 @@ _REQUIRED_COLUMNS = ["name", "type", "length"]
 _INTEGER_COLUMNS = ["length", "precision", "scale"]
 _OBJECT_COLUMNS = ["alias", "domain", "domain_definition"]
 
-# What each source reports. REST reports the same properties as a geodatabase. A
-# shapefile has no nullability, aliases or domains, but its DBF records numeric width
-# and decimal places.
+# What each source reports. SDE reports everything: SQL Server's catalog adds precision
+# and scale. REST reports the same properties as a File Geodatabase. A shapefile has no
+# nullability, aliases or domains, but its DBF records numeric width and decimal places.
+_SDE_COLUMNS = SCHEMA_COLUMNS
 _GDB_COLUMNS = ["name", "type", "length", "nullable", "alias", "domain", "domain_definition"]
 _SHAPEFILE_COLUMNS = ["name", "type", "length", "precision", "scale"]
 
@@ -73,15 +74,8 @@ def open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, 
 
 
 def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict] | None:
-    """Return a File Geodatabase layer's fields as {name, type, nullable, alias, domain}
-    dicts, in Esri field order.
-
-    Reads the geodatabase's own schema XML (GetLayerDefinition), so types are Esri's
-    literal names and the OID and geometry fields are included. Each field is a
-    <GPFieldInfoEx> element with <Name>, <FieldType>, <IsNullable>, and, when set,
-    <AliasName> and <DomainName>. A field without an alias gets its name as the alias,
-    as arcpy reports it. The XML has no length, precision or scale, so the caller fills
-    in lengths.
+    """Return a File Geodatabase layer's fields from its schema XML (GetLayerDefinition),
+    as _parse_gdb_field_xml returns them.
 
     Returns None if the XML can't be read or has no fields, so the caller can fall back
     to GDAL's field list.
@@ -106,9 +100,29 @@ def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict
         return None
 
     try:
-        root = ElementTree.fromstring(xml_text)
+        return _parse_gdb_field_xml(xml_text, layer_name)
     except ElementTree.ParseError:
         return None
+
+
+def _parse_gdb_field_xml(xml_text: str, layer_name: str) -> list[dict] | None:
+    """Parse a geodatabase's field XML into {name, type, nullable, alias, domain} dicts,
+    in Esri field order.
+
+    File Geodatabases (GetLayerDefinition) and enterprise geodatabases (sde.GDB_ITEMS)
+    store the same XML, so types are Esri's literal names and the OID and geometry fields
+    are included. Each field is a <GPFieldInfoEx> element with <Name>, <FieldType>,
+    <IsNullable>, and, when set, <AliasName> and <DomainName>. A field without an alias
+    gets its name as the alias, as arcpy reports it. The XML has no length, precision or
+    scale, so the caller fills those in.
+
+    Returns None if the XML has no fields.
+
+    Raises:
+        ElementTree.ParseError: the XML doesn't parse.
+        ValueError: a field entry has no name or type.
+    """
+    root = ElementTree.fromstring(xml_text)
 
     fields = []
     for field_el in root.iter("GPFieldInfoEx"):
@@ -152,7 +166,7 @@ def _get_gdal_domain_definition(ds: ogr.DataSource, domain_name: str) -> dict:
 # from the data rather than hardcoded, because Esri adds new types; these widths are
 # set by the storage format and don't change.
 # GlobalID/GUID = 38 (a "{8-4-4-4-12}" string, braces included) is Esri's documented
-# width but hasn't been checked against arcpy: no dataset tested so far has one.
+# width; it hasn't been checked against arcpy.ListFields().
 _GDB_FIXED_FIELD_LENGTHS = {
     "OID": 4,
     "SmallInteger": 2,
@@ -229,30 +243,68 @@ def _to_schema_frame(records: list[dict], columns: list[str]) -> pd.DataFrame:
     return _normalize_types(pd.DataFrame(records, columns=[c for c in SCHEMA_COLUMNS if c in columns]))
 
 
+def _is_sde_connection_file(dataset: Path | str) -> bool:
+    return str(dataset).lower().endswith(".sde")
+
+
+def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFrame:
+    """Build an SDE layer's schema from its field XML and SQL Server's column catalog.
+
+    Strings take their length from the catalog; other types use the geodatabase's fixed
+    widths. Precision and scale come from the catalog, so computed fields such as
+    Shape.STArea() have none.
+    """
+    sde_layer = sde_readonly.read_sde_layer(connection_file, layer)
+    try:
+        fields = _parse_gdb_field_xml(sde_layer.definition_xml, str(layer))
+    except ElementTree.ParseError as exc:
+        raise ValueError(f"Could not parse the field XML for {layer} in {connection_file}") from exc
+    if fields is None:
+        raise ValueError(f"No fields in the field XML for {layer} in {connection_file}")
+
+    for f in fields:
+        column = sde_layer.columns.get(f["name"].upper())
+        f["length"] = _resolve_gdb_length(f["type"], column.length if column else None)
+        f["precision"] = column.precision if column else None
+        f["scale"] = column.scale if column else None
+        f["domain_definition"] = sde_layer.domains[f["domain"]] if f["domain"] else None
+    return _to_schema_frame(fields, _SDE_COLUMNS)
+
+
 def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.DataFrame:
     """Return a dataset's schema as a dataframe with one row per field.
 
-    File Geodatabase and REST field types are Esri's literal type names (e.g. "String",
-    "Date", "GlobalID"), read from the source's own schema rather than a hardcoded
-    translation. Shapefiles (and a File Geodatabase whose schema XML can't be read) use
-    GDAL's field list, with types mapped to the names arcpy reports.
+    File Geodatabase, SDE and REST field types are Esri's literal type names (e.g.
+    "String", "Date", "GlobalID"), read from the source's own schema rather than a
+    hardcoded translation. Shapefiles (and a File Geodatabase whose schema XML can't be
+    read) use GDAL's field list, with types mapped to the names arcpy reports.
 
     The columns depend on what the source reports (see SCHEMA_COLUMNS):
+    - SDE: all of them.
     - File Geodatabase and REST: name, type, length, nullable, alias, domain,
       domain_definition.
     - Shapefile: name, type, length, precision, scale.
 
     Args:
-        dataset (Union[Path, str]): Dataset to inspect: a path to a shapefile or .gdb
-            directory, an ArcGIS REST layer or service URL, or an ArcGIS Online item ID.
+        dataset (Union[Path, str]): Dataset to inspect: a path to a shapefile, a .gdb
+            directory or an OS-authentication .sde connection file; an ArcGIS REST layer
+            or service URL; or an ArcGIS Online item ID.
         layer (Optional[str]): Name of the layer to inspect, required when `dataset`
             contains multiple layers (a File Geodatabase, REST service URL or item ID;
-            a REST layer can also be given by numeric ID). Ignored for shapefiles; with a
-            REST layer URL it must be omitted or match the URL's layer ID.
+            a REST layer can also be given by numeric ID). Required for SDE, as
+            SCHEMA.TABLE or DATABASE.SCHEMA.TABLE. Ignored for shapefiles; with a REST
+            layer URL it must be omitted or match the URL's layer ID.
 
     Returns:
         pd.DataFrame: Dataframe of dataset schema information, one row per field.
+
+    Raises:
+        ValueError: the dataset or layer can't be read. For SDE, a refused connection
+            raises sde_readonly.SdeReadOnlyError, a ValueError.
     """
+    if _is_sde_connection_file(dataset):
+        return _get_sde_schema(dataset, layer)
+
     if rest_schema.is_rest_url(dataset) or rest_schema.is_item_id(dataset):
         rest_fields = rest_schema.get_rest_layer_fields(str(dataset), layer)
         for f in rest_fields:

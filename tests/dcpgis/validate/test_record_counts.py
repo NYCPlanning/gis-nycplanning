@@ -1,4 +1,11 @@
+import pytest
+
 from dcpgis.validate.record_counts import get_record_count_comparison
+
+
+def test_get_record_count_comparison_refuses_sde(temp_shp_nonzipped):
+    with pytest.raises(ValueError, match="aren't supported for SDE yet"):
+        get_record_count_comparison(dataset_1="connections/reader.sde", dataset_2=temp_shp_nonzipped)
 
 
 def test_get_record_count_comparison_gdb(temp_gdb_nonzipped):
