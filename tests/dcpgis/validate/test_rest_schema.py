@@ -1,7 +1,8 @@
 import pytest
 import requests
 
-from dcpgis.utils import inspect_data, rest_schema
+from dcpgis.validate import rest_schema
+from dcpgis.validate import schema as validate_schema
 
 SERVICE_URL = "https://services.example.com/arcgis/rest/services/demo/FeatureServer"
 ITEM_ID = "0123456789abcdef0123456789abcdef"
@@ -74,35 +75,35 @@ def _rows(schema):
 
 
 def test_layer_url(requests_made):
-    assert _rows(inspect_data.get_dataset_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
+    assert _rows(validate_schema.get_dataset_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
 
 
 @pytest.mark.parametrize("layer", ["TAX_LOT_POLYGON", "0"])
 def test_service_url_with_layer_name_or_id(requests_made, layer):
-    assert _rows(inspect_data.get_dataset_schema(SERVICE_URL, layer=layer)) == EXPECTED_LAYER_ROWS
+    assert _rows(validate_schema.get_dataset_schema(SERVICE_URL, layer=layer)) == EXPECTED_LAYER_ROWS
 
 
 def test_item_id_with_layer_name(requests_made):
-    assert _rows(inspect_data.get_dataset_schema(ITEM_ID, layer="TAX_LOT_POLYGON")) == EXPECTED_LAYER_ROWS
+    assert _rows(validate_schema.get_dataset_schema(ITEM_ID, layer="TAX_LOT_POLYGON")) == EXPECTED_LAYER_ROWS
 
 
 def test_table_has_no_geometry_row(requests_made):
-    schema = inspect_data.get_dataset_schema(SERVICE_URL, layer="CONDO")
+    schema = validate_schema.get_dataset_schema(SERVICE_URL, layer="CONDO")
     assert _rows(schema) == [["OBJECTID", "OID", 4], ["CONDO_NUM", "String", 4]]
 
 
 def test_load_reference_schema_accepts_url(requests_made):
-    assert _rows(inspect_data.load_reference_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
+    assert _rows(validate_schema.load_reference_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
 
 
 def test_every_request_is_read_only_json(requests_made):
-    inspect_data.get_dataset_schema(ITEM_ID, layer="TAX_LOT_POLYGON")
+    validate_schema.get_dataset_schema(ITEM_ID, layer="TAX_LOT_POLYGON")
     assert requests_made and all(params == {"f": "json"} for _, params in requests_made)
 
 
 def test_error_in_response_body_raises(requests_made):
     with pytest.raises(ValueError, match="returned an error"):
-        inspect_data.get_dataset_schema(f"{SERVICE_URL}/9")
+        validate_schema.get_dataset_schema(f"{SERVICE_URL}/9")
 
 
 def test_connection_failure_raises(monkeypatch):
@@ -111,14 +112,14 @@ def test_connection_failure_raises(monkeypatch):
 
     monkeypatch.setattr(rest_schema.requests, "get", fail)
     with pytest.raises(ValueError, match="Could not read REST endpoint"):
-        inspect_data.get_dataset_schema(f"{SERVICE_URL}/0")
+        validate_schema.get_dataset_schema(f"{SERVICE_URL}/0")
 
 
 def test_service_url_without_layer_raises(requests_made):
     with pytest.raises(ValueError, match="layer name or ID is required"):
-        inspect_data.get_dataset_schema(SERVICE_URL)
+        validate_schema.get_dataset_schema(SERVICE_URL)
 
 
 def test_unknown_layer_name_lists_available(requests_made):
     with pytest.raises(ValueError, match="Available: \\['CONDO', 'TAX_LOT_POLYGON'\\]"):
-        inspect_data.get_dataset_schema(SERVICE_URL, layer="SUB_LOT")
+        validate_schema.get_dataset_schema(SERVICE_URL, layer="SUB_LOT")

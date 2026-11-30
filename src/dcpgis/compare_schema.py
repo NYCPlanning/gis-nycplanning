@@ -1,7 +1,7 @@
 import sys
 
 from dcpgis.cli import CLI, CLIArgument
-from dcpgis.utils.inspect_data import compare_schema
+from dcpgis.validate.schema import compare_schema
 
 COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
     CLIArgument(

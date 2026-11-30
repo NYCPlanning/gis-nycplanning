@@ -17,7 +17,7 @@ def utils_test():
 def get_record_count_comparison(dataset_1: str, dataset_2: str) -> tuple[int, int]:
     """Return the record counts of two datasets via arcpy.
 
-    Kept here rather than in dcpgis.utils.inspect_data (which is GDAL-based) because the
+    Kept here rather than in dcpgis.validate.record_counts (which is GDAL-based) because the
     zoning pipeline passes inputs only arcpy can resolve: SDE connection paths, gdb\\fc
     paths, and bare names relative to arcpy.env.workspace.
 

@@ -1,52 +1,8 @@
-import os
-import shutil
-import zipfile
-
 import pandas as pd
 from osgeo import ogr
 from pandas.testing import assert_frame_equal
-from pytest import fixture
 
-from dcpgis.utils import inspect_data
-
-GDB_ZIP = "geodatabase_zoning_data.zip"
-SHP_ZIP = "shapefile_nyzd_one_row.zip"
-
-
-@fixture
-def temp_shp_zip(resources_path, tmp_path):
-    shutil.copy2(
-        src=resources_path / SHP_ZIP,
-        dst=tmp_path / SHP_ZIP,
-    )
-    assert zipfile.is_zipfile(tmp_path / SHP_ZIP), f"'{SHP_ZIP}' should be a valid zip file"
-    return tmp_path / SHP_ZIP
-
-
-@fixture
-def temp_shp_nonzipped(temp_shp_zip, tmp_path):
-    shutil.unpack_archive(filename=temp_shp_zip, extract_dir=tmp_path)
-    shp_path = tmp_path / (temp_shp_zip.stem + ".shp")
-    assert shp_path.is_file(), "Expected a shapefile, but found none"
-    return shp_path
-
-
-@fixture
-def temp_gdb_zip(resources_path, tmp_path):
-    shutil.copy2(
-        src=resources_path / GDB_ZIP,
-        dst=tmp_path / GDB_ZIP,
-    )
-    assert zipfile.is_zipfile(tmp_path / GDB_ZIP), f"'{GDB_ZIP}' should be a valid zip file"
-    return tmp_path / GDB_ZIP
-
-
-@fixture
-def temp_gdb_nonzipped(temp_gdb_zip, tmp_path):
-    shutil.unpack_archive(filename=temp_gdb_zip, extract_dir=tmp_path)
-    gdb_path = (tmp_path / temp_gdb_zip.stem).with_suffix(".gdb")
-    assert os.path.exists(gdb_path), "Expected a gdb, but found none"
-    return gdb_path
+from dcpgis.validate import schema as validate_schema
 
 
 def test_get_gdb_schema(temp_gdb_nonzipped):
@@ -83,7 +39,7 @@ def test_get_gdb_schema(temp_gdb_nonzipped):
         }
     )
 
-    actual_schema = inspect_data.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
+    actual_schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
 
     assert_frame_equal(expected_schema, actual_schema)
 
@@ -92,9 +48,9 @@ def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzi
     # When the geodatabase's native schema catalog can't be read (older/non-standard
     # GDB, or a request that legitimately fails), get_dataset_schema should still work
     # via GDAL's generic field reporting rather than raising.
-    monkeypatch.setattr(inspect_data, "_get_gdb_field_definitions", lambda ds, layer_name: None)
+    monkeypatch.setattr(validate_schema, "_get_gdb_field_definitions", lambda ds, layer_name: None)
 
-    schema = inspect_data.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
+    schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
 
     assert list(schema["name"]) == [
         "OBJECTID",
@@ -146,7 +102,7 @@ def test_get_shp_schema(temp_shp_nonzipped):
         }
     )
 
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
 
     assert_frame_equal(expected_schema, actual_schema)
 
@@ -156,26 +112,26 @@ def test_normalize_fallback_type_narrows_real_above_width_7_to_double():
     # numeric fields and a synthetic arcpy-authored test shapefile): a Real field's
     # declared width is precision + 1, so width > 7 corresponds to Esri's documented
     # "precision > 6 digits -> Double" rule.
-    assert inspect_data._normalize_fallback_type("Real", 8) == "Double"
-    assert inspect_data._normalize_fallback_type("Real", 19) == "Double"
+    assert validate_schema._normalize_fallback_type("Real", 8) == "Double"
+    assert validate_schema._normalize_fallback_type("Real", 19) == "Double"
 
 
 def test_normalize_fallback_type_narrows_real_at_or_below_width_7_to_single():
-    assert inspect_data._normalize_fallback_type("Real", 7) == "Single"
-    assert inspect_data._normalize_fallback_type("Real", 4) == "Single"
+    assert validate_schema._normalize_fallback_type("Real", 7) == "Single"
+    assert validate_schema._normalize_fallback_type("Real", 4) == "Single"
 
 
 def test_normalize_fallback_type_collapses_integer64_to_integer():
     # Confirmed against live arcpy.ListFields(): arcpy never reports "Long"/Integer64
     # for a shapefile, even for a wide (10-digit) integer field -- always plain
     # "Integer", regardless of whether the field was created as Short or Long.
-    assert inspect_data._normalize_fallback_type("Integer64", 10) == "Integer"
+    assert validate_schema._normalize_fallback_type("Integer64", 10) == "Integer"
 
 
 def test_normalize_fallback_type_leaves_other_types_unchanged():
-    assert inspect_data._normalize_fallback_type("String", 50) == "String"
-    assert inspect_data._normalize_fallback_type("Integer", 4) == "Integer"
-    assert inspect_data._normalize_fallback_type("Date", None) == "Date"
+    assert validate_schema._normalize_fallback_type("String", 50) == "String"
+    assert validate_schema._normalize_fallback_type("Integer", 4) == "Integer"
+    assert validate_schema._normalize_fallback_type("Date", None) == "Date"
 
 
 def test_get_shp_schema_numeric_fields(tmp_path):
@@ -205,7 +161,7 @@ def test_get_shp_schema_numeric_fields(tmp_path):
 
     ds = None  # flush to disk
 
-    schema = inspect_data.get_dataset_schema(shp_path).set_index("name")
+    schema = validate_schema.get_dataset_schema(shp_path).set_index("name")
 
     assert schema.loc["FloatFld", "type"] == "Single"
     assert schema.loc["FloatFld", "length"] == 7
@@ -215,46 +171,24 @@ def test_get_shp_schema_numeric_fields(tmp_path):
     assert schema.loc["LongFld", "length"] == 10
 
 
-def test_get_record_count_comparison_gdb(temp_gdb_nonzipped):
-    dataset_1, dataset_2 = inspect_data.get_record_count_comparison(
-        dataset_1=temp_gdb_nonzipped,
-        dataset_2=temp_gdb_nonzipped,
-        layer_1="nyzd_one_row",
-        layer_2="nyzd_one_row",
-    )
-
-    assert dataset_1 == 1
-    assert dataset_2 == 1
-
-
-def test_get_record_count_comparison_shp(temp_shp_nonzipped):
-    dataset_1, dataset_2 = inspect_data.get_record_count_comparison(
-        dataset_1=temp_shp_nonzipped,
-        dataset_2=temp_shp_nonzipped,
-    )
-
-    assert dataset_1 == 1
-    assert dataset_2 == 1
-
-
 def test_load_reference_schema_from_csv(tmp_path):
     csv_path = tmp_path / "reference_schema.csv"
     csv_path.write_text("name,type,length\nZONEDIST,String,15\nSHAPE,Geometry,\n")
 
-    schema = inspect_data.load_reference_schema(csv_path)
+    schema = validate_schema.load_reference_schema(csv_path)
 
     assert list(schema["name"]) == ["ZONEDIST", "SHAPE"]
     assert list(schema["type"]) == ["String", "Geometry"]
 
 
 def test_load_reference_schema_from_dataset(temp_shp_nonzipped):
-    schema = inspect_data.load_reference_schema(temp_shp_nonzipped)
+    schema = validate_schema.load_reference_schema(temp_shp_nonzipped)
 
-    assert_frame_equal(schema, inspect_data.get_dataset_schema(temp_shp_nonzipped))
+    assert_frame_equal(schema, validate_schema.get_dataset_schema(temp_shp_nonzipped))
 
 
 def test_compare_schema_identical(temp_shp_nonzipped):
-    diff = inspect_data.compare_schema(test=temp_shp_nonzipped, reference=temp_shp_nonzipped)
+    diff = validate_schema.compare_schema(test=temp_shp_nonzipped, reference=temp_shp_nonzipped)
 
     assert diff.is_match
     assert diff.added_fields.empty
@@ -264,7 +198,7 @@ def test_compare_schema_identical(temp_shp_nonzipped):
 
 
 def test_compare_schema_detects_added_removed_and_changed_fields(temp_shp_nonzipped, tmp_path):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
 
     # Build the reference schema from the real output, then perturb it: drop EDITOR
     # (making it "added" relative to the reference), add NOTES (making it "removed"
@@ -282,7 +216,7 @@ def test_compare_schema_detects_added_removed_and_changed_fields(temp_shp_nonzip
     csv_path = tmp_path / "reference_schema.csv"
     reference_schema.to_csv(csv_path, index=False)
 
-    diff = inspect_data.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    diff = validate_schema.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
 
     assert not diff.is_match
     assert list(diff.added_fields["name"]) == ["EDITOR"]
@@ -293,14 +227,14 @@ def test_compare_schema_detects_added_removed_and_changed_fields(temp_shp_nonzip
 
 
 def test_compare_schema_field_name_case_always_matters(temp_shp_nonzipped, tmp_path):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
     reference_schema = actual_schema.copy()
     reference_schema.loc[reference_schema["name"] == "ZONEDIST", "name"] = "zonedist"
 
     csv_path = tmp_path / "reference_schema.csv"
     reference_schema.to_csv(csv_path, index=False)
 
-    diff = inspect_data.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    diff = validate_schema.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
 
     assert not diff.is_match
     assert "ZONEDIST" in list(diff.added_fields["name"])
@@ -308,26 +242,26 @@ def test_compare_schema_field_name_case_always_matters(temp_shp_nonzipped, tmp_p
 
 
 def test_compare_schema_field_order_ignored_by_default(temp_shp_nonzipped, tmp_path):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
     reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
     csv_path = tmp_path / "reference_schema.csv"
     reordered_schema.to_csv(csv_path, index=False)
 
-    diff = inspect_data.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    diff = validate_schema.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
 
     assert diff.is_match
     assert diff.reordered_fields.empty
 
 
 def test_compare_schema_strict_order_detects_reordered_fields(temp_shp_nonzipped, tmp_path):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
     reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
     csv_path = tmp_path / "reference_schema.csv"
     reordered_schema.to_csv(csv_path, index=False)
 
-    diff = inspect_data.compare_schema(test=temp_shp_nonzipped, reference=csv_path, check_field_order=True)
+    diff = validate_schema.compare_schema(test=temp_shp_nonzipped, reference=csv_path, check_field_order=True)
 
     assert not diff.is_match
     assert set(diff.reordered_fields["name"]) == set(actual_schema["name"])

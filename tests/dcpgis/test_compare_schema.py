@@ -1,31 +1,7 @@
-import shutil
-import zipfile
-
 import pytest
-from pytest import fixture
 
 from dcpgis.compare_schema import main
-from dcpgis.utils import inspect_data
-
-SHP_ZIP = "shapefile_nyzd_one_row.zip"
-
-
-@fixture
-def temp_shp_zip(resources_path, tmp_path):
-    shutil.copy2(
-        src=resources_path / SHP_ZIP,
-        dst=tmp_path / SHP_ZIP,
-    )
-    assert zipfile.is_zipfile(tmp_path / SHP_ZIP), f"'{SHP_ZIP}' should be a valid zip file"
-    return tmp_path / SHP_ZIP
-
-
-@fixture
-def temp_shp_nonzipped(temp_shp_zip, tmp_path):
-    shutil.unpack_archive(filename=temp_shp_zip, extract_dir=tmp_path)
-    shp_path = tmp_path / (temp_shp_zip.stem + ".shp")
-    assert shp_path.is_file(), "Expected a shapefile, but found none"
-    return shp_path
+from dcpgis.validate import schema as validate_schema
 
 
 def test_main_exits_zero_on_match(temp_shp_nonzipped, monkeypatch, capsys):
@@ -75,7 +51,7 @@ def test_main_exits_with_distinct_code_when_dataset_not_found(tmp_path, monkeypa
 
 
 def test_main_strict_order_detects_reordered_fields(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
     reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
     reference_csv = tmp_path / "reference_schema.csv"
@@ -101,7 +77,7 @@ def test_main_strict_order_detects_reordered_fields(temp_shp_nonzipped, tmp_path
 
 
 def test_main_ignores_field_order_without_strict_order_flag(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
-    actual_schema = inspect_data.get_dataset_schema(temp_shp_nonzipped)
+    actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
     reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
     reference_csv = tmp_path / "reference_schema.csv"

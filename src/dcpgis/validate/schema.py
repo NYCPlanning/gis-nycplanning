@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 import pandas as pd
 from osgeo import ogr
 
-from dcpgis.utils import rest_schema
+from dcpgis.validate import rest_schema
 
 # Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's own
 # internal schema catalog XML, containing literal esriFieldType* strings.
@@ -16,7 +16,7 @@ _GDB_DRIVERS = ("OpenFileGDB", "FileGDB")
 ogr.UseExceptions()
 
 
-def _open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, ogr.Layer]:
+def open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, ogr.Layer]:
     """Open a layer, returning its DataSource alongside it. The caller must keep the
     DataSource referenced for as long as the layer is used: GDAL's Python bindings tie
     a Layer's lifetime to its parent DataSource, so if the DataSource is garbage
@@ -170,7 +170,7 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
             f["length"] = _resolve_gdb_length(f["type"], f["length"])
         return pd.DataFrame(rest_fields, columns=["name", "type", "length"])
 
-    ds, lyr = _open_layer(dataset, layer)
+    ds, lyr = open_layer(dataset, layer)
 
     if ds.GetDriver().GetName() in _GDB_DRIVERS:
         esri_fields = _get_gdb_field_definitions(ds, lyr.GetName())
@@ -205,30 +205,6 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
         flength.append(_resolve_fallback_length(field_type, width))
 
     return pd.DataFrame(list(zip(fnames, ftypes, flength, strict=True)), columns=["name", "type", "length"])
-
-
-def get_record_count_comparison(
-    dataset_1: Path | str,
-    dataset_2: Path | str,
-    layer_1: str | None = None,
-    layer_2: str | None = None,
-) -> tuple[int, int]:
-    """
-    Compares the record count of an input dataset to an output dataset.
-
-    Args:
-        dataset_1 (Union[Path, str]): Path to the input dataset.
-        dataset_2 (Union[Path, str]): Path to the output dataset.
-        layer_1 (Optional[str]): Layer name within `dataset_1`, if applicable.
-        layer_2 (Optional[str]): Layer name within `dataset_2`, if applicable.
-
-    Returns:
-        tuple[int, int]: Record counts for dataset_1 and dataset_2.
-    """
-    _ds_1, lyr_1 = _open_layer(dataset_1, layer_1)
-    _ds_2, lyr_2 = _open_layer(dataset_2, layer_2)
-
-    return lyr_1.GetFeatureCount(), lyr_2.GetFeatureCount()
 
 
 def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd.DataFrame:
