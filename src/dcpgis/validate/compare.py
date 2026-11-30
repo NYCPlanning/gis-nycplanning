@@ -305,7 +305,7 @@ def compare_schema(
     """Compare a test dataset's schema against a reference schema.
 
     Args:
-        test (Union[Path, str]): Dataset being vetted: anything `get_dataset_schema` accepts.
+        test (Union[Path, str]): Dataset to check: anything `get_dataset_schema` accepts.
         reference (Union[Path, str]): Known-good schema to compare against: a YAML
             reference, anything `get_dataset_schema` accepts, or a CSV with "name",
             "type", and "length" columns.

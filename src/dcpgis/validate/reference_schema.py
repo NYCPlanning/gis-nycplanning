@@ -23,11 +23,14 @@ import yaml
 
 from dcpgis.validate import rest_schema
 from dcpgis.validate.schema import SCHEMA_COLUMNS, _normalize_types, _plain_value, get_dataset_schema
+from dcpgis.validate.strictness import LEVELS
 
 FORMAT_VERSION = 1
 ROLES = ("source", "output")
 FORMATS = ("sde", "gdb", "shp", "rest")
-STRICTNESS_LEVELS = ("strict", "standard", "lenient")
+STRICTNESS_LEVELS = tuple(LEVELS)
+# The level stored in a new reference when none is given.
+DEFAULT_REFERENCE_STRICTNESS = "strict"
 DEFAULT_SCHEMAS_ROOT = Path("processes")
 
 _FILE_SUFFIX = ".schema.yml"
@@ -90,7 +93,7 @@ def write_reference_schema(
     name: str | None = None,
     schemas_root: Path | str = DEFAULT_SCHEMAS_ROOT,
     check_field_order: bool = False,
-    strictness: str = "strict",
+    strictness: str = DEFAULT_REFERENCE_STRICTNESS,
     overwrite: bool = False,
 ) -> Path:
     """Read a dataset's schema and save it as a reference.
