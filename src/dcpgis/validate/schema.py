@@ -247,6 +247,10 @@ def _is_sde_connection_file(dataset: Path | str) -> bool:
     return str(dataset).lower().endswith(".sde")
 
 
+def _is_yaml_reference(reference: Path | str) -> bool:
+    return str(reference).lower().endswith((".yml", ".yaml"))
+
+
 def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFrame:
     """Build an SDE layer's schema from its field XML and SQL Server's column catalog.
 
@@ -378,9 +382,10 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
     """Load a reference schema to compare a dataset against.
 
     Args:
-        reference (Union[Path, str]): A CSV with at least "name", "type", and "length"
-            columns (and optionally any other SCHEMA_COLUMNS except domain_definition,
-            which a CSV can't hold), or any dataset `get_dataset_schema` accepts.
+        reference (Union[Path, str]): A YAML reference (see reference_schema); a CSV
+            with at least "name", "type", and "length" columns (and optionally any other
+            SCHEMA_COLUMNS except domain_definition, which a CSV can't hold); or any
+            dataset `get_dataset_schema` accepts.
         layer (Optional[str]): Layer name within `reference`, if it is a dataset.
 
     Returns:
@@ -388,8 +393,21 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
             `get_dataset_schema`.
 
     Raises:
-        ValueError: the CSV is missing a required column.
+        ValueError: the YAML reference or CSV is invalid.
     """
+    return _load_reference(reference, layer)[0]
+
+
+def _load_reference(reference: Path | str, layer: str | None) -> tuple[pd.DataFrame, bool | None]:
+    """Load a reference schema, with a YAML reference's check_field_order setting (None
+    for CSVs and datasets, which have no such setting)."""
+    if _is_yaml_reference(reference):
+        # Imported here because reference_schema imports this module.
+        from dcpgis.validate import reference_schema as references
+
+        reference_file = references.load_reference(reference)
+        return reference_file.fields, reference_file.check_field_order
+
     # Check for REST before Path(): on Windows, Path("https://...") turns the slashes into backslashes.
     is_remote = rest_schema.is_rest_url(reference) or rest_schema.is_item_id(reference)
     if not is_remote and Path(reference).suffix.lower() == ".csv":
@@ -398,9 +416,9 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
         if missing:
             raise ValueError(f"Reference CSV {reference} is missing columns: {missing}")
         columns = [c for c in SCHEMA_COLUMNS if c in reference_schema.columns and c != "domain_definition"]
-        return _normalize_types(reference_schema[columns].copy())
+        return _normalize_types(reference_schema[columns].copy()), None
 
-    return get_dataset_schema(reference, layer=layer)
+    return get_dataset_schema(reference, layer=layer), None
 
 
 @dataclass
@@ -542,24 +560,28 @@ def compare_schema(
     reference: Path | str,
     test_layer: str | None = None,
     reference_layer: str | None = None,
-    check_field_order: bool = False,
+    check_field_order: bool | None = None,
 ) -> SchemaDiff:
     """Compare a test dataset's schema against a reference schema.
 
     Args:
         test (Union[Path, str]): Dataset being vetted: anything `get_dataset_schema` accepts.
-        reference (Union[Path, str]): Known-good schema to compare against: anything
-            `get_dataset_schema` accepts, or a CSV with "name", "type", and "length" columns.
+        reference (Union[Path, str]): Known-good schema to compare against: a YAML
+            reference, anything `get_dataset_schema` accepts, or a CSV with "name",
+            "type", and "length" columns.
         test_layer (Optional[str]): Layer name within `test`, if applicable.
         reference_layer (Optional[str]): Layer name within `reference`, if it is a
             dataset.
-        check_field_order (bool): When True, also flag fields present in both schemas
-            whose position differs between them. Off by default.
+        check_field_order (Optional[bool]): When True, also flag fields present in both
+            schemas whose position differs between them. When None (the default), a
+            YAML reference's own check_field_order setting decides; otherwise it's off.
 
     Returns:
         SchemaDiff: The fields added, removed, and changed relative to the reference
             schema. `SchemaDiff.is_match` is True when the two schemas are identical.
     """
     test_schema = get_dataset_schema(test, layer=test_layer)
-    reference_schema = load_reference_schema(reference, layer=reference_layer)
-    return diff_schemas(test_schema, reference_schema, check_field_order=check_field_order)
+    reference_fields, reference_check_field_order = _load_reference(reference, reference_layer)
+    if check_field_order is None:
+        check_field_order = bool(reference_check_field_order)
+    return diff_schemas(test_schema, reference_fields, check_field_order=check_field_order)

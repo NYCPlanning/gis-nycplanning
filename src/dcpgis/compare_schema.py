@@ -13,8 +13,8 @@ COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
     CLIArgument(
         name_or_flag="--reference",
         required=True,
-        help_msg="Known-good schema to compare against: any dataset --test accepts, "
-        "or a CSV with name/type/length columns.",
+        help_msg="Known-good schema to compare against: a YAML reference (.schema.yml), any dataset "
+        "--test accepts, or a CSV with name/type/length columns.",
     ),
     CLIArgument(
         name_or_flag="--test-layer",
@@ -30,9 +30,10 @@ COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
     CLIArgument(
         name_or_flag="--strict-order",
         required=False,
-        help_msg="Also flag fields present in both schemas whose position differs between them. Off by default.",
+        help_msg="Also flag fields present in both schemas whose position differs between them. Without "
+        "this flag, a YAML reference's own check_field_order setting decides; otherwise it's off.",
         action="store_true",
-        default=False,
+        default=None,
     ),
 ]
 
