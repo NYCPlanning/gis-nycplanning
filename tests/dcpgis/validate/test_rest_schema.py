@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 import requests
 
-from dcpgis.validate import rest_schema
+from dcpgis.validate import compare, rest_schema
 from dcpgis.validate import schema as validate_schema
 
 SERVICE_URL = "https://services.example.com/arcgis/rest/services/demo/FeatureServer"
@@ -154,7 +154,7 @@ def test_table_has_no_geometry_row(requests_made):
 
 
 def test_load_reference_schema_accepts_url(requests_made):
-    assert _rows(validate_schema.load_reference_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
+    assert _rows(compare.load_reference_schema(f"{SERVICE_URL}/0")) == EXPECTED_LAYER_ROWS
 
 
 def test_every_request_is_read_only_json(requests_made):

@@ -39,7 +39,7 @@ def test_main_exits_zero_on_match(temp_shp_nonzipped, monkeypatch, capsys):
         main()
 
     assert excinfo.value.code == 0
-    assert "Schemas match." in capsys.readouterr().out
+    assert capsys.readouterr().out.startswith("Schemas match")
 
 
 def test_main_exits_nonzero_on_mismatch(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
@@ -56,6 +56,24 @@ def test_main_exits_nonzero_on_mismatch(temp_shp_nonzipped, tmp_path, monkeypatc
 
     assert excinfo.value.code == 1
     assert "ZONEDIST" in capsys.readouterr().out
+
+
+def test_main_exits_zero_when_there_are_only_warnings(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
+    reference = validate_schema.get_dataset_schema(temp_shp_nonzipped)
+    reference.loc[reference["name"] == "ZONEDIST", "length"] = 10
+    reference_csv = tmp_path / "reference_schema.csv"
+    reference.to_csv(reference_csv, index=False)
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["dcpgis-compare-schema", "--test", str(temp_shp_nonzipped), "--reference", str(reference_csv)],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.startswith("Schema check passed with warnings")
 
 
 def test_main_exits_with_distinct_code_when_reference_csv_is_malformed(
@@ -116,7 +134,7 @@ def test_main_strict_order_detects_reordered_fields(temp_shp_nonzipped, tmp_path
         main()
 
     assert excinfo.value.code == 1
-    assert "changed positions" in capsys.readouterr().out
+    assert "reordered" in capsys.readouterr().out
 
 
 def test_main_ignores_field_order_without_strict_order_flag(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
@@ -135,4 +153,4 @@ def test_main_ignores_field_order_without_strict_order_flag(temp_shp_nonzipped, 
         main()
 
     assert excinfo.value.code == 0
-    assert "Schemas match." in capsys.readouterr().out
+    assert capsys.readouterr().out.startswith("Schemas match")

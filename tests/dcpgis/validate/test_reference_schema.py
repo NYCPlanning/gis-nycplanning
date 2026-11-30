@@ -6,7 +6,7 @@ import yaml
 from pandas.testing import assert_frame_equal
 
 from dcpgis.compare_schema import main
-from dcpgis.validate import reference_schema
+from dcpgis.validate import compare, reference_schema
 from dcpgis.validate import schema as validate_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -201,15 +201,15 @@ def test_wrong_kind_of_value_is_rejected(temp_shp_nonzipped, tmp_path):
 def test_comparing_against_a_reference_matches_comparing_against_the_dataset(temp_gdb_nonzipped, tmp_path):
     path = _write(tmp_path, temp_gdb_nonzipped, GDB_LAYER)
 
-    assert validate_schema.compare_schema(test=temp_gdb_nonzipped, reference=path, test_layer=GDB_LAYER).is_match
+    assert compare.compare_schema(test=temp_gdb_nonzipped, reference=path, test_layer=GDB_LAYER).is_match
 
 
 def test_reference_check_field_order_is_used_unless_overridden(temp_shp_nonzipped, tmp_path):
     path = _write(tmp_path, temp_shp_nonzipped, check_field_order=True)
     _reverse_fields(path)
 
-    assert not validate_schema.compare_schema(test=temp_shp_nonzipped, reference=path).reordered_fields.empty
-    assert validate_schema.compare_schema(test=temp_shp_nonzipped, reference=path, check_field_order=False).is_match
+    assert not compare.compare_schema(test=temp_shp_nonzipped, reference=path).reordered_fields.empty
+    assert compare.compare_schema(test=temp_shp_nonzipped, reference=path, check_field_order=False).is_match
 
 
 def test_cli_accepts_a_reference_and_uses_its_field_order_setting(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
@@ -223,7 +223,7 @@ def test_cli_accepts_a_reference_and_uses_its_field_order_setting(temp_shp_nonzi
         main()
 
     assert excinfo.value.code == 1
-    assert "Fields with changed positions" in capsys.readouterr().out
+    assert "reordered" in capsys.readouterr().out
 
 
 # --- Committed references --------------------------------------------------------------------

@@ -1,6 +1,10 @@
+"""Read a dataset's schema: one row per field, from a File Geodatabase, SDE, REST or a shapefile.
+
+Comparing schemas is in compare.py.
+"""
+
 import logging
 import math
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -13,7 +17,7 @@ from dcpgis.validate import rest_schema, sde_readonly
 logger = logging.getLogger(__name__)
 
 # Every column a schema can have, in order. A reader includes only the properties its
-# source reports, and compare_schema compares a property only when both schemas have it.
+# source reports, and a comparison checks a property only when both schemas have it.
 #
 # domain_definition holds the domain itself, in the same form for every source:
 #   coded: {"type": "coded", "values": {code: description}}, with codes as strings
@@ -39,13 +43,6 @@ _OBJECT_COLUMNS = ["alias", "domain", "domain_definition"]
 _SDE_COLUMNS = SCHEMA_COLUMNS
 _GDB_COLUMNS = ["name", "type", "length", "nullable", "alias", "domain", "domain_definition"]
 _SHAPEFILE_COLUMNS = ["name", "type", "length", "precision", "scale"]
-
-# Properties where an empty value means the source didn't say, so they aren't compared.
-# For the others, empty is a real value: no domain, or no precision for a text field.
-_EMPTY_MEANS_UNKNOWN = {"nullable", "alias"}
-
-_REORDERED_COLUMNS = ["name", "test_position", "reference_position", "shift"]
-_CHANGED_COLUMNS = ["name", "property", "test", "reference"]
 
 # Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's own
 # schema XML, with literal esriFieldType* names.
@@ -247,10 +244,6 @@ def _is_sde_connection_file(dataset: Path | str) -> bool:
     return str(dataset).lower().endswith(".sde")
 
 
-def _is_yaml_reference(reference: Path | str) -> bool:
-    return str(reference).lower().endswith((".yml", ".yaml"))
-
-
 def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFrame:
     """Build an SDE layer's schema from its field XML and SQL Server's column catalog.
 
@@ -378,210 +371,8 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
     return _to_schema_frame(records, _GDB_COLUMNS if is_gdb else _SHAPEFILE_COLUMNS)
 
 
-def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd.DataFrame:
-    """Load a reference schema to compare a dataset against.
-
-    Args:
-        reference (Union[Path, str]): A YAML reference (see reference_schema); a CSV
-            with at least "name", "type", and "length" columns (and optionally any other
-            SCHEMA_COLUMNS except domain_definition, which a CSV can't hold); or any
-            dataset `get_dataset_schema` accepts.
-        layer (Optional[str]): Layer name within `reference`, if it is a dataset.
-
-    Returns:
-        pd.DataFrame: Reference schema, in the same shape returned by
-            `get_dataset_schema`.
-
-    Raises:
-        ValueError: the YAML reference or CSV is invalid.
-    """
-    return _load_reference(reference, layer)[0]
-
-
-def _load_reference(reference: Path | str, layer: str | None) -> tuple[pd.DataFrame, bool | None]:
-    """Load a reference schema, with a YAML reference's check_field_order setting (None
-    for CSVs and datasets, which have no such setting)."""
-    if _is_yaml_reference(reference):
-        # Imported here because reference_schema imports this module.
-        from dcpgis.validate import reference_schema as references
-
-        reference_file = references.load_reference(reference)
-        return reference_file.fields, reference_file.check_field_order
-
-    # Check for REST before Path(): on Windows, Path("https://...") turns the slashes into backslashes.
-    is_remote = rest_schema.is_rest_url(reference) or rest_schema.is_item_id(reference)
-    if not is_remote and Path(reference).suffix.lower() == ".csv":
-        reference_schema = pd.read_csv(reference)
-        missing = [column for column in _REQUIRED_COLUMNS if column not in reference_schema.columns]
-        if missing:
-            raise ValueError(f"Reference CSV {reference} is missing columns: {missing}")
-        columns = [c for c in SCHEMA_COLUMNS if c in reference_schema.columns and c != "domain_definition"]
-        return _normalize_types(reference_schema[columns].copy()), None
-
-    return get_dataset_schema(reference, layer=layer), None
-
-
-@dataclass
-class SchemaDiff:
-    """Result of comparing a test dataset's schema against a reference schema.
-
-    `changed_fields` has one row per changed property of a field present in both
-    schemas: name, property, test value, reference value.
-    """
-
-    added_fields: pd.DataFrame
-    removed_fields: pd.DataFrame
-    changed_fields: pd.DataFrame
-    reordered_fields: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=_REORDERED_COLUMNS))
-
-    @property
-    def is_match(self) -> bool:
-        return (
-            self.added_fields.empty
-            and self.removed_fields.empty
-            and self.changed_fields.empty
-            and self.reordered_fields.empty
-        )
-
-    def __str__(self) -> str:
-        if self.is_match:
-            return "Schemas match."
-
-        sections = []
-        if not self.added_fields.empty:
-            sections.append(
-                "Fields present in the test dataset but not the reference:\n"
-                f"{self.added_fields.to_string(index=False)}"
-            )
-        if not self.removed_fields.empty:
-            sections.append(
-                "Fields expected by the reference but missing from the test dataset:\n"
-                f"{self.removed_fields.to_string(index=False)}"
-            )
-        if not self.changed_fields.empty:
-            sections.append(f"Fields with changed properties:\n{self.changed_fields.to_string(index=False)}")
-        if not self.reordered_fields.empty:
-            sections.append(f"Fields with changed positions:\n{self.reordered_fields.to_string(index=False)}")
-
-        return "\n\n".join(sections)
-
-
-def _find_reordered_fields(test_schema: pd.DataFrame, reference_schema: pd.DataFrame) -> pd.DataFrame:
-    """Report fields present in both schemas whose 1-based position differs between them."""
-    test_names = list(test_schema["name"])
-    reference_names = list(reference_schema["name"])
-    reference_name_set = set(reference_names)
-
-    test_positions = {name: position for position, name in enumerate(test_names, start=1)}
-    reference_positions = {name: position for position, name in enumerate(reference_names, start=1)}
-
-    reordered = [
-        {
-            "name": name,
-            "test_position": test_positions[name],
-            "reference_position": reference_positions[name],
-            "shift": reference_positions[name] - test_positions[name],
-        }
-        for name in test_names
-        if name in reference_name_set and test_positions[name] != reference_positions[name]
-    ]
-
-    return pd.DataFrame(reordered, columns=_REORDERED_COLUMNS)
-
-
 def _plain_value(value: Any) -> Any:
     """Turn pandas/numpy scalars into plain Python values, with None for empty."""
     if value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)):
         return None
     return value.item() if hasattr(value, "item") else value
-
-
-def diff_schemas(
-    test_schema: pd.DataFrame, reference_schema: pd.DataFrame, check_field_order: bool = False
-) -> SchemaDiff:
-    """Compare two schema dataframes, as returned by `get_dataset_schema`.
-
-    A property is compared only when both schemas have its column. Two empty values
-    match, and an empty value against a set one is a change, except for nullable and
-    alias, where empty means the source didn't say, so it's skipped.
-    """
-    merged = test_schema.merge(
-        reference_schema,
-        on="name",
-        how="outer",
-        suffixes=("_test", "_reference"),
-        indicator=True,
-    )
-
-    added_fields = (
-        merged.loc[merged["_merge"] == "left_only", ["name", "type_test", "length_test"]]
-        .rename(columns={"type_test": "type", "length_test": "length"})
-        .sort_values("name")
-        .reset_index(drop=True)
-    )
-
-    removed_fields = (
-        merged.loc[merged["_merge"] == "right_only", ["name", "type_reference", "length_reference"]]
-        .rename(columns={"type_reference": "type", "length_reference": "length"})
-        .sort_values("name")
-        .reset_index(drop=True)
-    )
-
-    compared = [c for c in SCHEMA_COLUMNS[1:] if c in test_schema.columns and c in reference_schema.columns]
-    changes = []
-    for _, row in merged.loc[merged["_merge"] == "both"].sort_values("name").iterrows():
-        for prop in compared:
-            test_value = _plain_value(row[f"{prop}_test"])
-            reference_value = _plain_value(row[f"{prop}_reference"])
-            if prop in _EMPTY_MEANS_UNKNOWN and (test_value is None or reference_value is None):
-                continue
-            if test_value != reference_value:
-                changes.append(
-                    {"name": row["name"], "property": prop, "test": test_value, "reference": reference_value}
-                )
-    changed_fields = pd.DataFrame(changes, columns=_CHANGED_COLUMNS)
-
-    reordered_fields = (
-        _find_reordered_fields(test_schema, reference_schema)
-        if check_field_order
-        else pd.DataFrame(columns=_REORDERED_COLUMNS)
-    )
-
-    return SchemaDiff(
-        added_fields=added_fields,
-        removed_fields=removed_fields,
-        changed_fields=changed_fields,
-        reordered_fields=reordered_fields,
-    )
-
-
-def compare_schema(
-    test: Path | str,
-    reference: Path | str,
-    test_layer: str | None = None,
-    reference_layer: str | None = None,
-    check_field_order: bool | None = None,
-) -> SchemaDiff:
-    """Compare a test dataset's schema against a reference schema.
-
-    Args:
-        test (Union[Path, str]): Dataset being vetted: anything `get_dataset_schema` accepts.
-        reference (Union[Path, str]): Known-good schema to compare against: a YAML
-            reference, anything `get_dataset_schema` accepts, or a CSV with "name",
-            "type", and "length" columns.
-        test_layer (Optional[str]): Layer name within `test`, if applicable.
-        reference_layer (Optional[str]): Layer name within `reference`, if it is a
-            dataset.
-        check_field_order (Optional[bool]): When True, also flag fields present in both
-            schemas whose position differs between them. When None (the default), a
-            YAML reference's own check_field_order setting decides; otherwise it's off.
-
-    Returns:
-        SchemaDiff: The fields added, removed, and changed relative to the reference
-            schema. `SchemaDiff.is_match` is True when the two schemas are identical.
-    """
-    test_schema = get_dataset_schema(test, layer=test_layer)
-    reference_fields, reference_check_field_order = _load_reference(reference, reference_layer)
-    if check_field_order is None:
-        check_field_order = bool(reference_check_field_order)
-    return diff_schemas(test_schema, reference_fields, check_field_order=check_field_order)

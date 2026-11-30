@@ -1,7 +1,7 @@
 import sys
 
 from dcpgis.cli import CLI, CLIArgument
-from dcpgis.validate.schema import compare_schema
+from dcpgis.validate.compare import compare_schema
 
 COMPARE_SCHEMA_ARGS: list[CLIArgument] = [
     CLIArgument(
@@ -53,12 +53,13 @@ def main():
         )
     except ValueError as exc:
         # Exit 2 means the comparison couldn't run (e.g. a missing dataset or a bad
-        # reference file), so scripts can tell it apart from exit 1, a schema mismatch.
+        # reference file), so scripts can tell it apart from exit 1, a failed check.
         print(f"Comparison could not be run: {exc}", file=sys.stderr)
         sys.exit(2)
 
     print(diff)
-    sys.exit(0 if diff.is_match else 1)
+    # Warnings and notes don't fail the check.
+    sys.exit(0 if diff.passed else 1)
 
 
 if __name__ == "__main__":
