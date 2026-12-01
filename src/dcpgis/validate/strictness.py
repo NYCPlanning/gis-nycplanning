@@ -1,40 +1,24 @@
 """Strictness levels: how a comparison pairs fields, and how much each difference matters.
 
 A comparison pairs each test field with a reference field, then grades every difference
-as fail, warn or info. A level sets both, and per-rule overrides adjust it. A difference
-a level relaxes is graded info and still reported, never dropped.
+as fail, warn or info. A level sets both. A difference a level relaxes is graded info
+and still reported, never dropped.
 
 | Rule                         | strict  | standard           | lenient                        |
 |------------------------------|---------|--------------------|--------------------------------|
 | Name matching                | exact   | ignores case       | ignores case, 10-char names    |
 | System fields                | by name | by role            | by role                        |
+| Field order                  | checked | not checked        | not checked                    |
 | Similar types count as equal | no      | no                 | SmallInteger/Integer, Single/Double |
-| Fail                         | added, removed, type, nullable, alias, domain, order | added, removed, type, nullable, domain, order | removed, type |
+| Fail                         | added, removed, type, nullable, alias, domain, order | added, removed, type, nullable, domain | removed, type |
 | Warn                         | length, precision, scale | length, precision, scale, alias | added, nullable, domain |
 | Info                         | -       | name               | everything else                |
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 
 FAIL, WARN, INFO = "fail", "warn", "info"
-
-# What a severity can be set for: a field added or removed, a property that changed, a
-# name matched loosely, or a field that moved.
-RULES = (
-    "added",
-    "removed",
-    "name",
-    "type",
-    "length",
-    "nullable",
-    "precision",
-    "scale",
-    "alias",
-    "domain",
-    "domain_definition",
-    "order",
-)
 
 # Shapefiles cut field names to 10 characters.
 _SHAPEFILE_NAME_LENGTH = 10
@@ -52,6 +36,7 @@ class Level:
     ignore_case: bool
     match_shapefile_names: bool
     match_system_fields_by_role: bool
+    check_order: bool
     equivalent_types: frozenset[frozenset[str]]
     fail: frozenset[str]
     warn: frozenset[str]
@@ -63,6 +48,7 @@ LEVELS = {
         ignore_case=False,
         match_shapefile_names=False,
         match_system_fields_by_role=False,
+        check_order=True,
         equivalent_types=frozenset(),
         fail=frozenset({"added", "removed", "type", "nullable", "alias", "domain", "domain_definition", "order"}),
         warn=frozenset({"length", "precision", "scale"}),
@@ -72,8 +58,9 @@ LEVELS = {
         ignore_case=True,
         match_shapefile_names=False,
         match_system_fields_by_role=True,
+        check_order=False,
         equivalent_types=frozenset(),
-        fail=frozenset({"added", "removed", "type", "nullable", "domain", "domain_definition", "order"}),
+        fail=frozenset({"added", "removed", "type", "nullable", "domain", "domain_definition"}),
         warn=frozenset({"length", "precision", "scale", "alias"}),
     ),
     "lenient": Level(
@@ -81,53 +68,12 @@ LEVELS = {
         ignore_case=True,
         match_shapefile_names=True,
         match_system_fields_by_role=True,
+        check_order=False,
         equivalent_types=frozenset({frozenset({"SmallInteger", "Integer"}), frozenset({"Single", "Double"})}),
         fail=frozenset({"removed", "type"}),
         warn=frozenset({"added", "nullable", "domain", "domain_definition"}),
     ),
 }
-
-
-@dataclass(frozen=True)
-class Overrides:
-    """Per-rule adjustments to a level.
-
-    ignore_fields: fields whose differences are all graded info (names ignore case).
-    ignore_properties: rules graded info for every field.
-    fail_on, warn_on: rules graded fail or warn at any level.
-
-    Prefer ignore_fields over ignore_properties: ignoring a property for every field can
-    hide a real change in a field nobody meant to excuse.
-    """
-
-    ignore_fields: frozenset[str] = frozenset()
-    ignore_properties: frozenset[str] = frozenset()
-    fail_on: frozenset[str] = frozenset()
-    warn_on: frozenset[str] = frozenset()
-
-    def __post_init__(self) -> None:
-        for name in ("ignore_fields", "ignore_properties", "fail_on", "warn_on"):
-            values = frozenset(getattr(self, name))
-            if name == "ignore_fields":
-                values = frozenset(value.lower() for value in values)
-            else:
-                unknown = sorted(values - set(RULES))
-                if unknown:
-                    raise ValueError(f"Unknown rules in {name}: {unknown}. Rules: {', '.join(RULES)}")
-            object.__setattr__(self, name, values)
-        both = sorted(self.fail_on & self.warn_on)
-        if both:
-            raise ValueError(f"Rules can't be in both fail_on and warn_on: {both}")
-
-    @classmethod
-    def of(
-        cls,
-        ignore_fields: Iterable[str] = (),
-        ignore_properties: Iterable[str] = (),
-        fail_on: Iterable[str] = (),
-        warn_on: Iterable[str] = (),
-    ) -> "Overrides":
-        return cls(frozenset(ignore_fields), frozenset(ignore_properties), frozenset(fail_on), frozenset(warn_on))
 
 
 def get_level(name: str) -> Level:
@@ -137,18 +83,12 @@ def get_level(name: str) -> Level:
     return LEVELS[name]
 
 
-def grade(
-    rule: str, field_name: str, level: Level, overrides: Overrides, test: object = None, reference: object = None
-) -> tuple[str, str]:
-    """Return (severity, note) for one difference. The note says why it was relaxed."""
-    if field_name.lower() in overrides.ignore_fields:
-        return INFO, "field ignored"
-    if rule in overrides.ignore_properties:
-        return INFO, f"{rule} ignored"
-    if rule in overrides.fail_on:
-        return FAIL, ""
-    if rule in overrides.warn_on:
-        return WARN, ""
+def grade(rule: str, level: Level, test: object = None, reference: object = None) -> tuple[str, str]:
+    """Return (severity, note) for one difference. The note says why it was relaxed.
+
+    rule: "added", "removed", "order", or the property that changed ("name" for a loosely
+    matched name).
+    """
     if rule == "type" and frozenset({test, reference}) in level.equivalent_types:
         return INFO, "similar types"
     if rule in level.fail:

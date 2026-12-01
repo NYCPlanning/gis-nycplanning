@@ -5,7 +5,6 @@ import pytest
 import yaml
 from pandas.testing import assert_frame_equal
 
-from dcpgis.compare_schema import main
 from dcpgis.validate import compare, reference_schema
 from dcpgis.validate import schema as validate_schema
 
@@ -13,10 +12,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 GDB_LAYER = "nyzd_one_row"
 
 
-def _write(tmp_path, dataset, layer=None, **kwargs):
-    kwargs.setdefault("product", "demo")
-    kwargs.setdefault("role", "source")
-    return reference_schema.write_reference_schema(dataset, layer, schemas_root=tmp_path, **kwargs)
+def _write(tmp_path, dataset, layer=None, file_name="ref.schema.yml", **kwargs):
+    return reference_schema.write_reference_schema(dataset, tmp_path / file_name, layer, **kwargs)
 
 
 def _rewrite(path, edit):
@@ -39,19 +36,28 @@ def _set_keys(path, **changes):
     _rewrite(path, edit)
 
 
-def _reverse_fields(path):
-    _rewrite(path, lambda document: document["fields"].reverse())
+def _assert_names_only(text):
+    """A reference must hold no paths, URLs or DATABASE.SCHEMA names."""
+    document = yaml.safe_load(text)
+    for key in ("name", "captured_from"):
+        assert not any(mark in document[key] for mark in ("/", "\\", "http")), (key, document[key])
+    assert "." not in document["name"]
 
 
 # --- Writing and loading ---------------------------------------------------------------------
 
 
 def test_shapefile_reference_round_trips(temp_shp_nonzipped, tmp_path):
-    loaded = reference_schema.load_reference(_write(tmp_path, temp_shp_nonzipped))
+    path = _write(tmp_path, temp_shp_nonzipped)
+    loaded = reference_schema.load_reference(path)
 
     assert_frame_equal(loaded.fields, validate_schema.get_dataset_schema(temp_shp_nonzipped))
-    assert (loaded.format, loaded.role, loaded.product) == ("shp", "source", "demo")
-    assert loaded.captured_from == temp_shp_nonzipped.name
+    assert (loaded.name, loaded.format, loaded.captured_from) == (
+        temp_shp_nonzipped.stem,
+        "shp",
+        temp_shp_nonzipped.name,
+    )
+    _assert_names_only(path.read_text(encoding="utf-8"))
 
 
 def test_geodatabase_reference_round_trips_with_domains(temp_gdb_nonzipped, tmp_path):
@@ -63,18 +69,19 @@ def test_geodatabase_reference_round_trips_with_domains(temp_gdb_nonzipped, tmp_
     assert_frame_equal(loaded.fields, validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer=GDB_LAYER))
     assert list(document["domains"]) == ["DCMSCLBoro_name_1"]
     assert document["domains"]["DCMSCLBoro_name_1"]["values"]["Bronx"] == "The Bronx"
-    assert loaded.captured_from == temp_gdb_nonzipped.name
+    assert (loaded.name, loaded.captured_from) == (GDB_LAYER, temp_gdb_nonzipped.name)
+    _assert_names_only(path.read_text(encoding="utf-8"))
 
 
 def test_reference_file_is_readable(temp_shp_nonzipped, tmp_path):
-    text = _write(tmp_path, temp_shp_nonzipped, name="parcels").read_text(encoding="utf-8")
+    text = _write(tmp_path, temp_shp_nonzipped).read_text(encoding="utf-8")
 
     # Settings first, then one line per field.
-    assert text.startswith("format_version: 1\nname: parcels\n")
+    assert text.startswith(f"format_version: 1\nname: {temp_shp_nonzipped.stem}\nformat: shp\n")
     assert "- {name: ZONEDIST, type: String, length: 15, precision: null, scale: null}" in text
 
 
-def test_sde_reference_records_the_layer_but_no_connection_details(tmp_path, monkeypatch):
+def test_sde_reference_records_names_but_no_connection_details(tmp_path, monkeypatch):
     schema = pd.DataFrame(
         [
             {
@@ -92,32 +99,27 @@ def test_sde_reference_records_the_layer_but_no_connection_details(tmp_path, mon
     )
     monkeypatch.setattr(reference_schema, "get_dataset_schema", lambda dataset, layer: schema)
 
-    path = _write(tmp_path, tmp_path / "connections" / "reader.sde", "MAPS.Lots")
+    path = _write(tmp_path, tmp_path / "connections" / "reader.sde", "GIS.MAPS.Lots")
     text = path.read_text(encoding="utf-8")
+    loaded = reference_schema.load_reference(path)
 
-    assert path == tmp_path / "demo" / "schemas" / "source" / "Lots.schema.yml"
-    assert "captured_from: null\nlayer: MAPS.Lots\n" in text
-    assert "connections" not in text and "reader.sde" not in text
-
-
-# --- Where references go ---------------------------------------------------------------------
+    assert (loaded.name, loaded.format, loaded.captured_from) == ("Lots", "sde", "SDE")
+    assert "connections" not in text and "reader.sde" not in text and "MAPS" not in text
+    _assert_names_only(text)
 
 
-@pytest.mark.parametrize(
-    ("role", "dataset_format", "file_name"),
-    [("source", "sde", "parcels.schema.yml"), ("output", "shp", "parcels.shp.schema.yml")],
-)
-def test_reference_paths_follow_the_layout(tmp_path, role, dataset_format, file_name):
-    path = reference_schema.reference_path("demo", role, "parcels", dataset_format, tmp_path)
+def test_reference_paths_follow_the_layout(tmp_path):
+    source = reference_schema.reference_path("demo", "source", "parcels", "sde", tmp_path)
+    output = reference_schema.reference_path("demo", "output", "parcels", "shp", tmp_path)
 
-    assert path == tmp_path / "demo" / "schemas" / role / file_name
+    assert source == tmp_path / "demo" / "schemas" / "source" / "parcels.schema.yml"
+    assert output == tmp_path / "demo" / "schemas" / "output" / "parcels.shp.schema.yml"
 
 
-def test_output_references_for_each_format_sit_side_by_side(temp_shp_nonzipped, temp_gdb_nonzipped, tmp_path):
-    shp = _write(tmp_path, temp_shp_nonzipped, role="output", name="parcels")
-    gdb = _write(tmp_path, temp_gdb_nonzipped, GDB_LAYER, role="output", name="parcels")
+def test_write_creates_missing_folders(temp_shp_nonzipped, tmp_path):
+    path = _write(tmp_path, temp_shp_nonzipped, file_name="demo/schemas/output/parcels.shp.schema.yml")
 
-    assert (shp.name, gdb.name) == ("parcels.shp.schema.yml", "parcels.gdb.schema.yml")
+    assert path.exists()
 
 
 def test_existing_reference_is_not_overwritten_unless_asked(temp_shp_nonzipped, tmp_path):
@@ -132,21 +134,15 @@ def test_existing_reference_is_not_overwritten_unless_asked(temp_shp_nonzipped, 
     assert reference_schema.load_reference(path).captured_at != "2000-01-01"
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"role": "input"}, "role must be one of source, output"),
-        ({"strictness": "loose"}, "strictness must be one of strict, standard, lenient"),
-    ],
-)
-def test_write_rejects_unknown_choices(temp_shp_nonzipped, tmp_path, kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        _write(tmp_path, temp_shp_nonzipped, **kwargs)
+def test_write_rejects_an_unknown_strictness(temp_shp_nonzipped, tmp_path):
+    with pytest.raises(ValueError, match="strictness must be one of strict, standard, lenient"):
+        _write(tmp_path, temp_shp_nonzipped, strictness="loose")
 
 
-def test_rest_reference_without_a_layer_name_needs_a_name(tmp_path):
-    with pytest.raises(ValueError, match="A name is required"):
-        _write(tmp_path, "https://services.example.com/arcgis/rest/services/demo/FeatureServer/0")
+def test_write_rejects_a_path_that_isnt_yaml(temp_shp_nonzipped, tmp_path):
+    with pytest.raises(ValueError, match=r"must end in \.yml or \.yaml"):
+        _write(tmp_path, temp_shp_nonzipped, file_name="parcels.txt")
+    assert not (tmp_path / "parcels.txt").exists()
 
 
 # --- Checking a loaded reference -------------------------------------------------------------
@@ -158,8 +154,8 @@ def test_rest_reference_without_a_layer_name_needs_a_name(tmp_path):
         ({"format_version": 2}, "format_version 2"),
         ({"strictness": None}, r"missing keys \['strictness'\]"),
         ({"notes": "hand-written"}, r"unknown keys \['notes'\]"),
-        ({"role": "input"}, "role must be one of"),
-        ({"check_field_order": "yes"}, "check_field_order must be true or false"),
+        ({"format": "csv"}, "format must be one of"),
+        ({"captured_from": ""}, "captured_from must be a non-empty name"),
         ({"fields": []}, "fields must be a non-empty list"),
     ],
 )
@@ -204,26 +200,19 @@ def test_comparing_against_a_reference_matches_comparing_against_the_dataset(tem
     assert compare.compare_schema(test=temp_gdb_nonzipped, reference=path, test_layer=GDB_LAYER).is_match
 
 
-def test_reference_check_field_order_is_used_unless_overridden(temp_shp_nonzipped, tmp_path):
-    path = _write(tmp_path, temp_shp_nonzipped, check_field_order=True)
-    _reverse_fields(path)
+def test_a_strict_reference_checks_field_order(temp_shp_nonzipped, tmp_path):
+    path = _write(tmp_path, temp_shp_nonzipped)
+    _rewrite(path, lambda document: document["fields"].reverse())
 
     assert not compare.compare_schema(test=temp_shp_nonzipped, reference=path).reordered_fields.empty
-    assert compare.compare_schema(test=temp_shp_nonzipped, reference=path, check_field_order=False).is_match
+    assert compare.compare_schema(test=temp_shp_nonzipped, reference=path, strictness="standard").is_match
 
 
-def test_cli_accepts_a_reference_and_uses_its_field_order_setting(temp_shp_nonzipped, tmp_path, monkeypatch, capsys):
-    path = _write(tmp_path, temp_shp_nonzipped, check_field_order=True)
-    _reverse_fields(path)
-    monkeypatch.setattr(
-        "sys.argv", ["dcpgis-compare-schema", "--test", str(temp_shp_nonzipped), "--reference", str(path)]
-    )
+def test_the_dataset_name_is_not_compared(temp_shp_nonzipped, tmp_path):
+    path = _write(tmp_path, temp_shp_nonzipped)
+    _set_keys(path, name="something_else", captured_from="something_else.shp")
 
-    with pytest.raises(SystemExit) as excinfo:
-        main()
-
-    assert excinfo.value.code == 1
-    assert "reordered" in capsys.readouterr().out
+    assert compare.compare_schema(test=temp_shp_nonzipped, reference=path).is_match
 
 
 # --- Committed references --------------------------------------------------------------------
@@ -231,4 +220,6 @@ def test_cli_accepts_a_reference_and_uses_its_field_order_setting(temp_shp_nonzi
 
 def test_every_committed_reference_loads():
     for path in sorted((REPO_ROOT / "processes").glob("*/schemas/*/*.schema.yml")):
-        reference_schema.load_reference(path)
+        reference = reference_schema.load_reference(path)
+        _assert_names_only(path.read_text(encoding="utf-8"))
+        assert reference.name

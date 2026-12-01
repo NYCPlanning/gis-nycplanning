@@ -19,6 +19,7 @@ _DEFAULT_PORTAL_URL = "https://www.arcgis.com"
 _ITEM_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _LAYER_URL_PATTERN = re.compile(r"/(FeatureServer|MapServer)/\d+$", re.IGNORECASE)
 _SERVICE_URL_PATTERN = re.compile(r"/(FeatureServer|MapServer)$", re.IGNORECASE)
+_SERVICE_NAME_PATTERN = re.compile(r"/([^/]+)/(?:FeatureServer|MapServer)(?:/\d+)?/?$", re.IGNORECASE)
 
 
 def is_rest_url(value: object) -> bool:
@@ -77,6 +78,21 @@ def _resolve_layer_url(url: str, layer: str | None) -> str:
         available = sorted(item.get("name") for item in items)
         raise ValueError(f"Expected one layer named {layer!r} in {url}, found {len(matches)}. Available: {available}")
     return f"{url}/{matches[0]}"
+
+
+def get_rest_service_name(source: str) -> str:
+    """The service's name (e.g. DTM_ETL_DAILY_view), from a layer or service URL or an item ID."""
+    url = resolve_item_url(source) if is_item_id(source) else source
+    match = _SERVICE_NAME_PATTERN.search(url)
+    if not match:
+        raise ValueError(f"Not a FeatureServer or MapServer URL: {url}")
+    return match.group(1)
+
+
+def get_rest_layer_name(source: str, layer: str | None = None) -> str:
+    """The layer's name as the service reports it, for a layer given by URL or numeric ID."""
+    url = resolve_item_url(source) if is_item_id(source) else source
+    return str(_get_json(_resolve_layer_url(url, layer))["name"])
 
 
 def _get_domain_definition(domain: dict) -> dict:

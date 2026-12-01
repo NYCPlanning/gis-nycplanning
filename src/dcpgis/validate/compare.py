@@ -14,15 +14,9 @@ from typing import Any
 
 import pandas as pd
 
-from dcpgis.validate import reference_schema, rest_schema
-from dcpgis.validate.schema import (
-    _REQUIRED_COLUMNS,
-    SCHEMA_COLUMNS,
-    _normalize_types,
-    _plain_value,
-    get_dataset_schema,
-)
-from dcpgis.validate.strictness import FAIL, INFO, WARN, Overrides, get_level, grade, pair_fields
+from dcpgis.validate import reference_schema
+from dcpgis.validate.schema import SCHEMA_COLUMNS, _plain_value, get_dataset_schema
+from dcpgis.validate.strictness import FAIL, INFO, WARN, get_level, grade, pair_fields
 
 DEFAULT_STRICTNESS = "standard"
 
@@ -202,21 +196,19 @@ def _describe(row: pd.Series) -> str:
 def diff_schemas(
     test_schema: pd.DataFrame,
     reference_schema: pd.DataFrame,
-    check_field_order: bool = False,
     strictness: str = DEFAULT_STRICTNESS,
-    overrides: Overrides | None = None,
 ) -> SchemaDiff:
     """Pair the fields of two schema dataframes, find every difference, and grade it.
 
     A property is compared only when both schemas have its column. Two empty values
     match, and an empty value against a set one is a change, except for nullable and
-    alias, where empty means the source didn't say, so it's skipped.
+    alias, where empty means the source didn't say, so it's skipped. Field order is
+    checked only at levels that check it (strict).
 
     Raises:
         ValueError: an unknown strictness level.
     """
     level = get_level(strictness)
-    overrides = overrides or Overrides()
     test_rows = {row["name"]: row for _, row in test_schema.iterrows()}
     reference_rows = {row["name"]: row for _, row in reference_schema.iterrows()}
 
@@ -227,7 +219,7 @@ def diff_schemas(
     )
 
     def finding(kind: str, field_name: str, prop: str | None, test: Any, reference: Any, note: str = "") -> Finding:
-        severity, grade_note = grade(prop or kind, field_name, level, overrides, test, reference)
+        severity, grade_note = grade(prop or kind, level, test, reference)
         return Finding(kind, field_name, prop, test, reference, severity, note or grade_note)
 
     findings = [finding("added", name, None, _describe(test_rows[name]), None) for name in added]
@@ -245,7 +237,7 @@ def diff_schemas(
             if test_value != reference_value:
                 findings.append(finding("changed", reference_name, prop, test_value, reference_value))
 
-    if check_field_order:
+    if level.check_order:
         test_positions = {name: position for position, name in enumerate(test_rows, start=1)}
         reference_positions = {name: position for position, name in enumerate(reference_rows, start=1)}
         for test_name, reference_name, _ in sorted(pairs, key=lambda pair: test_positions[pair[0]]):
@@ -264,9 +256,7 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
     """Load a reference schema to compare a dataset against.
 
     Args:
-        reference (Union[Path, str]): A YAML reference (see reference_schema); a CSV
-            with at least "name", "type", and "length" columns (and optionally any other
-            SCHEMA_COLUMNS except domain_definition, which a CSV can't hold); or any
+        reference (Union[Path, str]): A YAML reference (see reference_schema), or any
             dataset `get_dataset_schema` accepts.
         layer (Optional[str]): Layer name within `reference`, if it is a dataset.
 
@@ -275,21 +265,10 @@ def load_reference_schema(reference: Path | str, layer: str | None = None) -> pd
             `get_dataset_schema`.
 
     Raises:
-        ValueError: the YAML reference or CSV is invalid.
+        ValueError: the YAML reference is invalid, or the dataset can't be read.
     """
     if _is_yaml_reference(reference):
         return reference_schema.load_reference(reference).fields
-
-    # Check for REST before Path(): on Windows, Path("https://...") turns the slashes into backslashes.
-    is_remote = rest_schema.is_rest_url(reference) or rest_schema.is_item_id(reference)
-    if not is_remote and Path(reference).suffix.lower() == ".csv":
-        reference_fields = pd.read_csv(reference)
-        missing = [column for column in _REQUIRED_COLUMNS if column not in reference_fields.columns]
-        if missing:
-            raise ValueError(f"Reference CSV {reference} is missing columns: {missing}")
-        columns = [c for c in SCHEMA_COLUMNS if c in reference_fields.columns and c != "domain_definition"]
-        return _normalize_types(reference_fields[columns].copy())
-
     return get_dataset_schema(reference, layer=layer)
 
 
@@ -298,27 +277,20 @@ def compare_schema(
     reference: Path | str,
     test_layer: str | None = None,
     reference_layer: str | None = None,
-    check_field_order: bool | None = None,
     strictness: str | None = None,
-    overrides: Overrides | None = None,
 ) -> SchemaDiff:
     """Compare a test dataset's schema against a reference schema.
 
     Args:
         test (Union[Path, str]): Dataset to check: anything `get_dataset_schema` accepts.
         reference (Union[Path, str]): Known-good schema to compare against: a YAML
-            reference, anything `get_dataset_schema` accepts, or a CSV with "name",
-            "type", and "length" columns.
+            reference, or anything `get_dataset_schema` accepts.
         test_layer (Optional[str]): Layer name within `test`, if applicable.
         reference_layer (Optional[str]): Layer name within `reference`, if it is a
             dataset.
-        check_field_order (Optional[bool]): When True, also flag fields present in both
-            schemas whose position differs between them. When None (the default), a
-            YAML reference's own check_field_order setting decides; otherwise it's off.
         strictness (Optional[str]): strict, standard or lenient (see strictness.py).
             When None (the default), a YAML reference's own strictness decides;
-            otherwise it's standard.
-        overrides (Optional[Overrides]): per-rule adjustments to the level.
+            otherwise it's standard. Only strict checks field order.
 
     Returns:
         SchemaDiff: every difference, graded. `passed` is True when nothing failed.
@@ -330,18 +302,11 @@ def compare_schema(
     if _is_yaml_reference(reference):
         reference_file = reference_schema.load_reference(reference)
         reference_fields = reference_file.fields
-        check_field_order = reference_file.check_field_order if check_field_order is None else check_field_order
         strictness = strictness or reference_file.strictness
     else:
         reference_fields = load_reference_schema(reference, layer=reference_layer)
 
-    diff = diff_schemas(
-        test_schema,
-        reference_fields,
-        check_field_order=bool(check_field_order),
-        strictness=strictness or DEFAULT_STRICTNESS,
-        overrides=overrides,
-    )
+    diff = diff_schemas(test_schema, reference_fields, strictness=strictness or DEFAULT_STRICTNESS)
     return replace(
         diff,
         test=str(test),

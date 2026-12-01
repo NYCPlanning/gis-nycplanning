@@ -33,7 +33,6 @@ SCHEMA_COLUMNS = [
     "domain",
     "domain_definition",
 ]
-_REQUIRED_COLUMNS = ["name", "type", "length"]
 _INTEGER_COLUMNS = ["length", "precision", "scale"]
 _OBJECT_COLUMNS = ["alias", "domain", "domain_definition"]
 

@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 import requests
 
-from dcpgis.validate import compare, rest_schema
+from dcpgis.validate import compare, reference_schema, rest_schema
 from dcpgis.validate import schema as validate_schema
 
 SERVICE_URL = "https://services.example.com/arcgis/rest/services/demo/FeatureServer"
@@ -204,3 +204,41 @@ def test_field_entry_without_type_raises(monkeypatch):
 def test_unknown_layer_name_lists_available(requests_made):
     with pytest.raises(ValueError, match="Available: \\['CONDO', 'TAX_LOT_POLYGON'\\]"):
         validate_schema.get_dataset_schema(SERVICE_URL, layer="SUB_LOT")
+
+
+# --- Names for references --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        SERVICE_URL,
+        f"{SERVICE_URL}/0",
+        f"{SERVICE_URL}/",
+        "https://services.example.com/arcgis/rest/services/Folder/demo/MapServer/3",
+        ITEM_ID,
+    ],
+)
+def test_service_name(requests_made, source):
+    assert rest_schema.get_rest_service_name(source) == "demo"
+
+
+def test_service_name_needs_a_service_url():
+    with pytest.raises(ValueError, match="Not a FeatureServer or MapServer URL"):
+        rest_schema.get_rest_service_name("https://services.example.com/arcgis/rest/services")
+
+
+@pytest.mark.parametrize(("source", "layer"), [(f"{SERVICE_URL}/0", None), (SERVICE_URL, "0"), (ITEM_ID, "2")])
+def test_layer_name_is_read_from_the_service(requests_made, source, layer):
+    expected = "CONDO" if layer == "2" else "TAX_LOT_POLYGON"
+    assert rest_schema.get_rest_layer_name(source, layer) == expected
+
+
+@pytest.mark.parametrize(("source", "layer"), [(f"{SERVICE_URL}/0", None), (ITEM_ID, "TAX_LOT_POLYGON")])
+def test_rest_reference_records_names_not_urls(requests_made, tmp_path, source, layer):
+    path = reference_schema.write_reference_schema(source, tmp_path / "lots.schema.yml", layer)
+    loaded = reference_schema.load_reference(path)
+    text = path.read_text(encoding="utf-8")
+
+    assert (loaded.name, loaded.format, loaded.captured_from) == ("TAX_LOT_POLYGON", "rest", "demo")
+    assert "http" not in text and "example.com" not in text and ITEM_ID not in text

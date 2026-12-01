@@ -1,16 +1,17 @@
-"""Known-good schemas ("references"), kept as YAML files in the repo.
+"""Known-good schemas ("references"), kept as YAML files.
 
-A reference is approved by committing it through a PR, so git records who approved
-which schema and when. Files live at:
+A reference committed through a PR gets its approval recorded in git. By convention,
+a pipeline's references live at (see `reference_path`):
 
     {schemas_root}/{product}/schemas/source/{name}.schema.yml
     {schemas_root}/{product}/schemas/output/{name}.{format}.schema.yml
 
 An output can be published in several formats, so its file name includes the format.
 
-A reference records where its schema came from without any connection details:
-`captured_from` is the file name for files, the URL or item ID for REST, and empty for
-SDE, where `layer` alone identifies the source.
+A reference holds names only, never paths, URLs or connection details, so it can be
+committed. `name` is the dataset's own name: a layer's table name (without database or
+schema), a shapefile's name, or a REST layer's name. `captured_from` is what held it:
+the file or .gdb name, the REST service name, or SDE. Neither is compared; only fields are.
 """
 
 import datetime
@@ -41,13 +42,9 @@ _REQUIRED_FIELD_PROPERTIES = ["name", "type", "length"]
 _DOCUMENT_KEYS = [
     "format_version",
     "name",
-    "product",
-    "role",
     "format",
     "captured_from",
-    "layer",
     "captured_at",
-    "check_field_order",
     "strictness",
     "fields",
     "domains",
@@ -59,13 +56,9 @@ class ReferenceSchema:
     """A loaded reference: its settings, and its fields in the shape `get_dataset_schema` returns."""
 
     name: str
-    product: str
-    role: str
     format: str
-    captured_from: str | None
-    layer: str | None
+    captured_from: str
     captured_at: str
-    check_field_order: bool
     strictness: str
     fields: pd.DataFrame
 
@@ -86,13 +79,9 @@ def reference_path(
 
 def write_reference_schema(
     dataset: Path | str,
+    path: Path | str,
     layer: str | None = None,
     *,
-    product: str,
-    role: str,
-    name: str | None = None,
-    schemas_root: Path | str = DEFAULT_SCHEMAS_ROOT,
-    check_field_order: bool = False,
     strictness: str = DEFAULT_REFERENCE_STRICTNESS,
     overwrite: bool = False,
 ) -> Path:
@@ -100,14 +89,9 @@ def write_reference_schema(
 
     Args:
         dataset: anything `get_dataset_schema` accepts.
+        path: the reference file to write, ending in .yml or .yaml. `reference_path`
+            gives the conventional location for a pipeline's references.
         layer: the layer within `dataset`, if it has several.
-        product: the product folder under `schemas_root` the reference belongs in.
-        role: "source" or "output".
-        name: the reference's name. Defaults to the table name of `layer`, or the
-            dataset's file name without its extension. Required for REST without a
-            layer name.
-        schemas_root: the folder holding each product's folder.
-        check_field_order: whether comparisons against this reference check field order.
         strictness: the level pipeline checks against this reference use.
         overwrite: replace an existing reference. Off by default, so an approved
             reference is only replaced on purpose.
@@ -116,30 +100,25 @@ def write_reference_schema(
         Path: the reference file written.
 
     Raises:
-        ValueError: an unknown role, format or strictness; no name could be worked out;
+        ValueError: an unknown format or strictness; a path not ending in .yml or .yaml;
             the reference already exists and `overwrite` is False; or the dataset can't
             be read.
     """
-    _check_choice("role", role, ROLES)
     _check_choice("strictness", strictness, STRICTNESS_LEVELS)
-    dataset_format = _dataset_format(dataset)
-    name = name or _default_name(dataset, layer, dataset_format)
-
-    path = reference_path(product, role, name, dataset_format, schemas_root)
+    path = Path(path)
+    if path.suffix.lower() not in (".yml", ".yaml"):
+        raise ValueError(f"Reference path {path} must end in .yml or .yaml")
     if path.exists() and not overwrite:
-        raise ValueError(f"Reference {path} already exists; pass overwrite=True to replace it")
+        raise ValueError(f"Reference {path} already exists; overwrite to replace it")
+    dataset_format = _dataset_format(dataset)
 
     schema = get_dataset_schema(dataset, layer=layer)
     document = {
         "format_version": FORMAT_VERSION,
-        "name": name,
-        "product": product,
-        "role": role,
+        "name": _dataset_name(dataset, layer, dataset_format),
         "format": dataset_format,
         "captured_from": _captured_from(dataset, dataset_format),
-        "layer": layer,
         "captured_at": datetime.date.today().isoformat(),
-        "check_field_order": check_field_order,
         "strictness": strictness,
         **_fields_and_domains(schema),
     }
@@ -157,8 +136,9 @@ def load_reference(path: Path | str) -> ReferenceSchema:
 
     Raises:
         ValueError: the file can't be read, or doesn't match format_version 1: a missing
-            or unknown key, an unknown role or strictness, fields with differing or
-            unknown properties, or a domain used by a field but not defined.
+            or unknown key, an unknown format or strictness, an empty name or captured_from,
+            fields with differing or unknown properties, or a domain used by a field but not
+            defined.
     """
     path = Path(path)
     try:
@@ -176,21 +156,17 @@ def load_reference(path: Path | str) -> ReferenceSchema:
     unknown = [key for key in document if key not in _DOCUMENT_KEYS]
     if missing or unknown:
         raise ValueError(f"Reference {path} has missing keys {missing} or unknown keys {unknown}")
-    _check_choice("role", document["role"], ROLES, path)
     _check_choice("format", document["format"], FORMATS, path)
     _check_choice("strictness", document["strictness"], STRICTNESS_LEVELS, path)
-    if not isinstance(document["check_field_order"], bool):
-        raise ValueError(f"Reference {path}: check_field_order must be true or false")
+    for key in ("name", "captured_from"):
+        if not isinstance(document[key], str) or not document[key]:
+            raise ValueError(f"Reference {path}: {key} must be a non-empty name")
 
     return ReferenceSchema(
-        name=str(document["name"]),
-        product=str(document["product"]),
-        role=document["role"],
+        name=document["name"],
         format=document["format"],
         captured_from=document["captured_from"],
-        layer=document["layer"],
         captured_at=str(document["captured_at"]),
-        check_field_order=document["check_field_order"],
         strictness=document["strictness"],
         fields=_fields_frame(document["fields"], document["domains"], path),
     )
@@ -259,21 +235,24 @@ def _dataset_path(dataset: Path | str) -> Path:
     return Path(str(dataset).rstrip("/\\"))
 
 
-def _default_name(dataset: Path | str, layer: str | None, dataset_format: str) -> str:
-    """The table part of the layer name, or else the dataset's file name."""
-    if layer and not layer.isdigit():
-        return layer.split(".")[-1]
+def _dataset_name(dataset: Path | str, layer: str | None, dataset_format: str) -> str:
+    """The dataset's own name: a layer's table name without database or schema, a
+    shapefile's name, or a REST layer's name (read from the service when given by number)."""
     if dataset_format == "rest":
-        raise ValueError("A name is required for a REST reference without a layer name")
+        if layer and not layer.isdigit():
+            return layer
+        return rest_schema.get_rest_layer_name(str(dataset), layer)
+    if layer:
+        return layer.split(".")[-1]
     return _dataset_path(dataset).stem
 
 
-def _captured_from(dataset: Path | str, dataset_format: str) -> str | None:
-    """Where the schema came from, without connection details or local folders."""
+def _captured_from(dataset: Path | str, dataset_format: str) -> str:
+    """What held the dataset, by name only: the file or .gdb name, the REST service name, or SDE."""
     if dataset_format == "rest":
-        return str(dataset)
+        return rest_schema.get_rest_service_name(str(dataset))
     if dataset_format == "sde":
-        return None
+        return "SDE"
     return _dataset_path(dataset).name
 
 

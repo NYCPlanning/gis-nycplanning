@@ -7,25 +7,6 @@ from pandas.testing import assert_frame_equal
 
 from dcpgis.validate import compare, reference_schema
 from dcpgis.validate import schema as validate_schema
-from dcpgis.validate.strictness import Overrides
-
-
-def test_load_reference_schema_from_csv(tmp_path):
-    csv_path = tmp_path / "reference_schema.csv"
-    csv_path.write_text("name,type,length\nZONEDIST,String,15\nSHAPE,Geometry,\n")
-
-    schema = compare.load_reference_schema(csv_path)
-
-    assert list(schema["name"]) == ["ZONEDIST", "SHAPE"]
-    assert list(schema["type"]) == ["String", "Geometry"]
-
-
-def test_load_reference_schema_rejects_csv_missing_a_column(tmp_path):
-    csv_path = tmp_path / "reference_schema.csv"
-    csv_path.write_text("name,type\nZONEDIST,String\n")
-
-    with pytest.raises(ValueError, match=r"missing columns: \['length'\]"):
-        compare.load_reference_schema(csv_path)
 
 
 def test_load_reference_schema_from_dataset(temp_shp_nonzipped):
@@ -44,28 +25,24 @@ def test_compare_schema_identical(temp_shp_nonzipped):
     assert diff.reordered_fields.empty
 
 
-def test_compare_schema_detects_added_removed_and_changed_fields(temp_shp_nonzipped, tmp_path):
+def test_diff_schemas_detects_added_removed_and_changed_fields(temp_shp_nonzipped):
     actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
 
     # Start from the real schema, then change it: without EDITOR (so it's added in the
     # test), with an extra NOTES (removed from the test), and with a shorter ZONEDIST.
     zonedist_length = int(actual_schema.loc[actual_schema["name"] == "ZONEDIST", "length"].item())
-    reference_schema = actual_schema.loc[actual_schema["name"] != "EDITOR"].copy()
-    reference_schema.loc[reference_schema["name"] == "ZONEDIST", "length"] = zonedist_length - 5
-    reference_schema = pd.concat(
-        [reference_schema, pd.DataFrame([{"name": "NOTES", "type": "String", "length": 255}])],
+    reference = actual_schema.loc[actual_schema["name"] != "EDITOR"].copy()
+    reference.loc[reference["name"] == "ZONEDIST", "length"] = zonedist_length - 5
+    reference = pd.concat(
+        [reference, pd.DataFrame([{"name": "NOTES", "type": "String", "length": 255}])],
         ignore_index=True,
     )
 
-    csv_path = tmp_path / "reference_schema.csv"
-    reference_schema.to_csv(csv_path, index=False)
-
-    diff = compare.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    diff = compare.diff_schemas(actual_schema, validate_schema._normalize_types(reference))
 
     assert not diff.is_match
     assert list(diff.added_fields["name"]) == ["EDITOR"]
     assert list(diff.removed_fields["name"]) == ["NOTES"]
-    assert list(diff.changed_fields["name"]) == ["ZONEDIST"]
     assert diff.changed_fields.to_dict("records") == [
         {"name": "ZONEDIST", "property": "length", "test": zonedist_length, "reference": zonedist_length - 5}
     ]
@@ -131,27 +108,13 @@ def test_diff_schemas_compares_only_properties_both_schemas_have(temp_shp_nonzip
     ]
 
 
-def test_csv_reference_keeps_property_columns_and_drops_domain_definition(temp_gdb_nonzipped, tmp_path):
-    schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
-    csv_path = tmp_path / "reference_schema.csv"
-    schema.to_csv(csv_path, index=False)
-
-    reference = compare.load_reference_schema(csv_path)
-
-    assert list(reference.columns) == ["name", "type", "length", "nullable", "alias", "domain"]
-    assert compare.diff_schemas(schema, reference).is_match
-
-
-def test_field_name_case_fails_at_strict_and_is_noted_at_standard(temp_shp_nonzipped, tmp_path):
+def test_field_name_case_fails_at_strict_and_is_noted_at_standard(temp_shp_nonzipped):
     actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
-    reference_schema = actual_schema.copy()
-    reference_schema.loc[reference_schema["name"] == "ZONEDIST", "name"] = "zonedist"
+    reference = actual_schema.copy()
+    reference.loc[reference["name"] == "ZONEDIST", "name"] = "zonedist"
 
-    csv_path = tmp_path / "reference_schema.csv"
-    reference_schema.to_csv(csv_path, index=False)
-
-    strict = compare.compare_schema(test=temp_shp_nonzipped, reference=csv_path, strictness="strict")
-    standard = compare.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    strict = compare.diff_schemas(actual_schema, reference, strictness="strict")
+    standard = compare.diff_schemas(actual_schema, reference)
 
     assert (list(strict.added_fields["name"]), list(strict.removed_fields["name"])) == (["ZONEDIST"], ["zonedist"])
     assert not strict.passed
@@ -161,30 +124,25 @@ def test_field_name_case_fails_at_strict_and_is_noted_at_standard(temp_shp_nonzi
     ]
 
 
-def test_compare_schema_field_order_ignored_by_default(temp_shp_nonzipped, tmp_path):
+@pytest.mark.parametrize("strictness", ["standard", "lenient"])
+def test_field_order_is_not_checked_below_strict(temp_shp_nonzipped, strictness):
     actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
-    reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
+    reversed_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
-    csv_path = tmp_path / "reference_schema.csv"
-    reordered_schema.to_csv(csv_path, index=False)
-
-    diff = compare.compare_schema(test=temp_shp_nonzipped, reference=csv_path)
+    diff = compare.diff_schemas(actual_schema, reversed_schema, strictness=strictness)
 
     assert diff.is_match
     assert diff.reordered_fields.empty
 
 
-def test_compare_schema_strict_order_detects_reordered_fields(temp_shp_nonzipped, tmp_path):
+def test_field_order_is_checked_and_fails_at_strict(temp_shp_nonzipped):
     actual_schema = validate_schema.get_dataset_schema(temp_shp_nonzipped)
-    reordered_schema = actual_schema.iloc[::-1].reset_index(drop=True)
+    reversed_schema = actual_schema.iloc[::-1].reset_index(drop=True)
 
-    csv_path = tmp_path / "reference_schema.csv"
-    reordered_schema.to_csv(csv_path, index=False)
+    diff = compare.diff_schemas(actual_schema, reversed_schema, strictness="strict")
 
-    diff = compare.compare_schema(test=temp_shp_nonzipped, reference=csv_path, check_field_order=True)
-
-    assert not diff.is_match
     assert set(diff.reordered_fields["name"]) == set(actual_schema["name"])
+    assert {f.severity for f in diff.findings} == {"fail"}
 
 
 # --- Strictness ------------------------------------------------------------------------------
@@ -271,44 +229,6 @@ def test_unknown_strictness_is_rejected():
         compare.diff_schemas(_schema(("A", "String", 1)), _schema(("A", "String", 1)), strictness="loose")
 
 
-# --- Overrides -------------------------------------------------------------------------------
-
-
-def test_overrides_adjust_single_rules():
-    test = _schema(("BORO", "String", 2), ("NOTES", "String", 50), ("EDITED", "Date", 8))
-    reference = _schema(("BORO", "String", 1), ("EDITED", "Date", 8), ("GONE", "String", 5))
-    overrides = Overrides.of(ignore_fields=["gone"], fail_on=["length"], warn_on=["added"])
-
-    diff = compare.diff_schemas(test, reference, overrides=overrides)
-
-    assert {(f.field, f.severity, f.note) for f in diff.findings} == {
-        ("BORO", "fail", ""),
-        ("NOTES", "warn", ""),
-        ("GONE", "info", "field ignored"),
-    }
-
-
-def test_ignored_properties_are_noted_not_hidden():
-    test = _schema(("BORO", "String", 2))
-    reference = _schema(("BORO", "String", 1))
-
-    diff = compare.diff_schemas(test, reference, overrides=Overrides.of(ignore_properties=["length"]))
-
-    assert [(f.severity, f.note) for f in diff.findings] == [("info", "length ignored")]
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"fail_on": ["size"]}, r"Unknown rules in fail_on: \['size'\]"),
-        ({"fail_on": ["alias"], "warn_on": ["alias"]}, "both fail_on and warn_on"),
-    ],
-)
-def test_invalid_overrides_are_rejected(kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        Overrides.of(**kwargs)
-
-
 # --- Reports ---------------------------------------------------------------------------------
 
 
@@ -361,7 +281,7 @@ def test_raise_for_failures_only_raises_on_failures(mixed_diff):
 
 def test_compare_schema_records_what_was_compared_and_uses_the_references_strictness(temp_shp_nonzipped, tmp_path):
     path = reference_schema.write_reference_schema(
-        temp_shp_nonzipped, product="demo", role="source", schemas_root=tmp_path, strictness="lenient"
+        temp_shp_nonzipped, tmp_path / "parcels.schema.yml", strictness="lenient"
     )
     # Drop EDITOR from the reference, so the test dataset has an extra field.
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
