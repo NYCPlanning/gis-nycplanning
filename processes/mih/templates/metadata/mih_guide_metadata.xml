@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata xml:lang="en">
+   <Esri>
+   <CreaDate>{metadata_date}</CreaDate>
+   <CreaTime>{metadata_time}</CreaTime>
+      <ArcGISFormat>1.0</ArcGISFormat>
+      <ArcGISProfile>ISO19115_3</ArcGISProfile>
+      <SyncOnce>TRUE</SyncOnce>
+      <DataProperties>
+         <itemProps>
+            <imsContentType Sync="TRUE">002</imsContentType>
+            <itemName Sync="FALSE">DCP_MIH</itemName>
+            <nativeExtBox>
+               <westBL Sync="TRUE">960718.566736</westBL>
+               <eastBL Sync="TRUE">1055074.572249</eastBL>
+               <southBL Sync="TRUE">148192.573087</southBL>
+               <northBL Sync="TRUE">268452.770887</northBL>
+               <exTypeCode Sync="TRUE">1</exTypeCode>
+            </nativeExtBox>
+         </itemProps>
+         <coordRef></coordRef>
+      </DataProperties>
+      <SyncDate>{metadata_date}</SyncDate>
+      <SyncTime>{metadata_time}</SyncTime>
+      <ModDate>{metadata_date}</ModDate>
+      <ModTime>{metadata_time}</ModTime>
+      <scaleRange>
+         <minScale></minScale>
+         <maxScale></maxScale>
+      </scaleRange>
+   </Esri>
+   <mdLang>
+      <languageCode value="eng" />
+      <countryCode value="USA" Sync="TRUE" />
+   </mdLang>
+   <mdChar>
+      <CharSetCd value="004" />
+   </mdChar>
+   <mdHrLv>
+      <ScopeCd value="005" />
+   </mdHrLv>
+   <distInfo>
+      <distributor>
+         <distorOrdPrc>
+            <resFees>Free</resFees>
+         </distorOrdPrc>
+      </distributor>
+      <distTranOps>
+         <onLineSrc>
+            <linkage>http://www1.nyc.gov/site/planning/data-maps/open-data.page</linkage>
+         </onLineSrc>
+      </distTranOps>
+      <distFormat>
+         <formatName Sync="TRUE">Shapefile</formatName>
+      </distFormat>
+   </distInfo>
+   <dataIdInfo>
+      <idCitation>
+         <date>
+            <pubDate>{pub_date}</pubDate>
+         </date>
+         <resTitle Sync="FALSE">Mandatory Inclusionary Housing (MIH)</resTitle>
+         <citRespParty>
+            <rpIndName>New York City Department of City Planning</rpIndName>
+            <rpCntInfo>
+               <cntAddress>
+                  <eMailAdd>DCPOpendata@planning.nyc.gov</eMailAdd>
+               </cntAddress>
+            </rpCntInfo>
+            <displayName>New York City Department of City Planning</displayName>
+         </citRespParty>
+         <presForm>
+            <PresFormCd value="001" Sync="TRUE" />
+         </presForm>
+      </idCitation>
+      <idAbs>The Mandatory Inclusionary Housing Program was adopted in 2016 to encourage the creation of housing for families at a range of incomes in areas planned for housing growth. When actions of the Commission significantly increase residential density, the City Planning Commission and the City Council will apply one or more options to require affordable housing as part of new residential construction. The affordable housing would be mandatory, not voluntary. Through zoning actions, MIH requires a share of new housing to be permanently affordable to ensure continued neighborhood economic diversity. For more information on the Inclusionary Housing Program, see https://www1.nyc.gov/site/planning/zoning/districts-tools/inclusionary-housing.page</idAbs>
+      <idPurp>Areas where the Mandatory Inclusionary Housing (MIH) program is applicable. MIH sets mandatory affordable housing requirements for neighborhood rezonings and private applications that significantly increase residential capacity. The date of the most recent City Council adoptions included in this data is {council_date}.</idPurp>
+      <idCredit>New York City Department of City Planning (DCP)</idCredit>
+      <resMaint>
+         <maintFreq>
+            <MaintFreqCd value="009" />
+         </maintFreq>
+         <maintCont>
+            <rpIndName>New York City Department of City Planning</rpIndName>
+            <rpCntInfo>
+               <cntAddress>
+                  <eMailAdd>DCPOpendata@planning.nyc.gov</eMailAdd>
+               </cntAddress>
+            </rpCntInfo>
+            <displayName>New York City Department of City Planning</displayName>
+         </maintCont>
+      </resMaint>
+      <placeKeys>
+         <keyword>New York City</keyword>
+      </placeKeys>
+      <searchKeys>
+         <keyword>Mandatory Inclusionary Housing</keyword>
+         <keyword>MIH</keyword>
+         <keyword>NYC</keyword>
+         <keyword>New York City</keyword>
+         <keyword>DCP</keyword>
+         <keyword>City Planning</keyword>
+         <keyword>land use and zoning</keyword>
+         <keyword>housing</keyword>
+         <keyword>affordability</keyword>
+         <keyword>affordable</keyword>
+         <keyword>residential</keyword>
+         <keyword>growth</keyword>
+      </searchKeys>
+      <resConst>
+         <LegConsts>
+            <othConsts>None</othConsts>
+         </LegConsts>
+      </resConst>
+      <resConst>
+         <Consts>
+            <useLimit>These features are provided for reference only and are not intended for determining Mandatory Inclusionary Housing eligibility at the tax lot level. The Department of City Planning makes no representation as to the accuracy of the information or its suitability for any purposes. The Department and the City disclaim any liability for errors that may be contained herein.</useLimit>
+         </Consts>
+      </resConst>
+      <dataLang>
+         <languageCode value="eng" />
+         <countryCode value="USA" Sync="TRUE" />
+      </dataLang>
+      <dataExt>
+         <exDesc>publication date</exDesc>
+      </dataExt>
+      <suppInfo>The date of the most recent City Council adoptions included in this data is {council_date}.</suppInfo>
+      <dataChar>
+         <CharSetCd value="004" />
+      </dataChar>
+      <envirDesc Sync="FALSE">Esri ArcGIS Pro</envirDesc>
+      <idPoC>
+         <rpIndName>New York City Department of City Planning</rpIndName>
+         <rpCntInfo>
+            <cntAddress>
+               <eMailAdd>DCPOpendata@planning.nyc.gov</eMailAdd>
+            </cntAddress>
+         </rpCntInfo>
+         <displayName>New York City Department of City Planning</displayName>
+      </idPoC>
+      <tpCat>
+         <TopicCatCd value="003" />
+      </tpCat>
+      <tpCat>
+         <TopicCatCd value="015" />
+      </tpCat>
+      <spatRpType>
+         <SpatRepTypCd value="001" Sync="TRUE" />
+      </spatRpType>
+      <dataExt>
+         <geoEle>
+            <GeoBndBox esriExtentType="search">
+               <exTypeCode Sync="TRUE">1</exTypeCode>
+               <westBL Sync="TRUE">-74.069219</westBL>
+               <eastBL Sync="TRUE">-73.746815</eastBL>
+               <northBL Sync="TRUE">40.903514</northBL>
+               <southBL Sync="TRUE">40.575175</southBL>
+            </GeoBndBox>
+         </geoEle>
+      </dataExt>
+   </dataIdInfo>
+   <mdMaint>
+      <maintFreq>
+         <MaintFreqCd value="009" />
+      </maintFreq>
+      <maintCont>
+         <rpIndName>New York City Department of City Planning</rpIndName>
+         <rpCntInfo>
+            <cntAddress>
+               <eMailAdd>DCPOpendata@planning.nyc.gov</eMailAdd>
+            </cntAddress>
+         </rpCntInfo>
+         <displayName>New York City Department of City Planning</displayName>
+      </maintCont>
+   </mdMaint>
+   <dqInfo>
+      <dqScope>
+         <scpLvl>
+         </scpLvl>
+      </dqScope>
+   </dqInfo>
+   <mdHrLvName Sync="TRUE">dataset</mdHrLvName>
+   <refSysInfo>
+      <RefSystem>
+         <refSysID>
+            <identCode code="2263" Sync="TRUE" />
+            <idCodeSpace Sync="TRUE">EPSG</idCodeSpace>
+            <idVersion Sync="TRUE">5.3(9.0.0)</idVersion>
+         </refSysID>
+      </RefSystem>
+   </refSysInfo>
+   <spdoinfo />
+   <mdDateSt>{pub_date}</mdDateSt>
+</metadata>
