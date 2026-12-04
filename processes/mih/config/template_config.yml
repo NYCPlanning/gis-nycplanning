@@ -1,0 +1,20 @@
+# template_config.yml — MIH process-specific config
+product_name: MIH
+
+# Connection file (name only — full path constructed from global connection_file_path)
+connection_file:
+  name:                       # format: sde@SDE_NAME.sde
+  schema:                     # prefix used in FC names, e.g. SDE
+
+# FC names (constructed as connection_file_path/name/schema.fc_name in code)
+dtm_fc_name: DOF_Tax_Block_Polygon
+mih_sde_fc_name: DCP_MIH #subject to change
+
+# Paths for MIH .lyr.xml metadata export (relative to open_data_staging_path parent)
+lyr_xml_zoning_subpath: DATA/Zoning
+lyr_xml_bytes_subpath: DATA/Bytes of the BIG APPLE/Zoning Related
+
+# FTP — credentials are read from environment variables
+ftp_host: ${FTP_HOST}
+ftp_user: ${FTP_USER}
+ftp_password: ${FTP_PASSWORD}
