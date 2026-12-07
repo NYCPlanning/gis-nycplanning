@@ -7,6 +7,7 @@ from pytest import fixture
 
 GDB_ZIP = "geodatabase_zoning_data.zip"
 SHP_ZIP = "shapefile_nyzd_one_row.zip"
+FIELD_TYPES_GDB_ZIP = "geodatabase_field_types.zip"
 
 
 @fixture
@@ -43,3 +44,11 @@ def temp_gdb_nonzipped(temp_gdb_zip, tmp_path):
     gdb_path = (tmp_path / temp_gdb_zip.stem).with_suffix(".gdb")
     assert gdb_path.exists(), "Expected a gdb, but found none"
     return gdb_path
+
+
+@fixture
+def field_types_gdb(resources_path, tmp_path):
+    """A File Geodatabase built with arcpy (ArcGIS Pro 3.5): feature class field_types has
+    every common field type, mostly added with AddField, so its schema XML leaves them out."""
+    shutil.unpack_archive(filename=resources_path / FIELD_TYPES_GDB_ZIP, extract_dir=tmp_path)
+    return tmp_path / "geodatabase_field_types.gdb"

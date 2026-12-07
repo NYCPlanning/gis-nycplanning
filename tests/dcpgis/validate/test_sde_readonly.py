@@ -339,6 +339,21 @@ def test_full_layer_name_with_the_database_is_accepted(sde_layer, tmp_path):
     assert len(schema) == 5
 
 
+def test_esris_hidden_geometry_column_is_ignored(sde_layer, tmp_path):
+    sde_layer.responses[sde_readonly._COLUMNS_SQL] = [*CATALOG_ROWS, ("GDB_GEOMATTR_DATA", -1, None, None)]
+
+    schema = validate_schema.get_dataset_schema(_sde_file(tmp_path, OS_AUTH_PROPERTIES), layer="MAPS.Lots")
+
+    assert "GDB_GEOMATTR_DATA" not in set(schema["name"])
+
+
+def test_a_column_missing_from_the_field_xml_stops_the_read(sde_layer, tmp_path):
+    sde_layer.responses[sde_readonly._COLUMNS_SQL] = [*CATALOG_ROWS, ("NEW_COLUMN", 20, None, None)]
+
+    with pytest.raises(ValueError, match=r"columns its field XML doesn't list.*\['NEW_COLUMN'\]"):
+        validate_schema.get_dataset_schema(_sde_file(tmp_path, OS_AUTH_PROPERTIES), layer="MAPS.Lots")
+
+
 @pytest.mark.parametrize(
     ("layer", "message"),
     [

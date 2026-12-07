@@ -3,7 +3,6 @@
 Comparing schemas is in compare.py.
 """
 
-import logging
 import math
 from pathlib import Path
 from typing import Any
@@ -13,8 +12,6 @@ import pandas as pd
 from osgeo import ogr
 
 from dcpgis.validate import rest_schema, sde_readonly
-
-logger = logging.getLogger(__name__)
 
 # Every column a schema can have, in order. A reader includes only the properties its
 # source reports, and a comparison checks a property only when both schemas have it.
@@ -43,9 +40,28 @@ _SDE_COLUMNS = SCHEMA_COLUMNS
 _GDB_COLUMNS = ["name", "type", "length", "nullable", "alias", "domain", "domain_definition"]
 _SHAPEFILE_COLUMNS = ["name", "type", "length", "precision", "scale"]
 
-# Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's own
-# schema XML, with literal esriFieldType* names.
+# Drivers whose ExecuteSQL("GetLayerDefinition ...") returns the geodatabase's schema XML.
 _GDB_DRIVERS = ("OpenFileGDB", "FileGDB")
+
+# Esri type for each GDAL type and subtype in a File Geodatabase, checked against
+# arcpy.ListFields() (ArcGIS Pro 3.5, 2026-12-01). GDAL reads GUID and GlobalID fields as
+# String with no width; a text field always has a width, so String with width 0 is a GUID
+# unless the schema XML says GlobalID.
+_GDB_TYPES_FROM_GDAL = {
+    ("Integer", "Int16"): "SmallInteger",
+    ("Integer", "None"): "Integer",
+    ("Integer64", "None"): "BigInteger",
+    ("Real", "Float32"): "Single",
+    ("Real", "None"): "Double",
+    ("String", "None"): "String",
+    ("DateTime", "None"): "Date",
+    ("Date", "None"): "DateOnly",
+    ("Time", "None"): "TimeOnly",
+    ("Binary", "None"): "Blob",
+}
+
+# SQL Server columns Esri keeps hidden; arcpy doesn't list them either.
+_SDE_INTERNAL_COLUMNS = {"GDB_GEOMATTR_DATA"}
 
 # Make GDAL raise exceptions instead of returning None, as it will by default in GDAL 4.0.
 ogr.UseExceptions()
@@ -70,11 +86,13 @@ def open_layer(dataset: Path | str, layer: str | None) -> tuple[ogr.DataSource, 
 
 
 def _get_gdb_field_definitions(ds: ogr.DataSource, layer_name: str) -> list[dict] | None:
-    """Return a File Geodatabase layer's fields from its schema XML (GetLayerDefinition),
+    """Return the fields a File Geodatabase layer's schema XML (GetLayerDefinition) lists,
     as _parse_gdb_field_xml returns them.
 
-    Returns None if the XML can't be read or has no fields, so the caller can fall back
-    to GDAL's field list.
+    The XML lists only fields with something non-default (system fields, an alias, a
+    domain, NOT NULL, newer types), so it's never the full field list.
+
+    Returns None if the XML can't be read or has no fields.
 
     Raises:
         ValueError: a field entry has no name or type.
@@ -107,7 +125,7 @@ def _parse_gdb_field_xml(xml_text: str, layer_name: str) -> list[dict] | None:
 
     File Geodatabases (GetLayerDefinition) and enterprise geodatabases (sde.GDB_ITEMS)
     store the same XML, so types are Esri's literal names and the OID and geometry fields
-    are included. Each field is a <GPFieldInfoEx> element with <Name>, <FieldType>,
+    are included. A File Geodatabase's XML leaves out fields with only default settings. Each field is a <GPFieldInfoEx> element with <Name>, <FieldType>,
     <IsNullable>, and, when set, <AliasName> and <DomainName>. A field without an alias
     gets its name as the alias, as arcpy reports it. The XML has no length, precision or
     scale, so the caller fills those in.
@@ -157,19 +175,19 @@ def _get_gdal_domain_definition(ds: ogr.DataSource, domain_name: str) -> dict:
     raise ValueError(f"Field domain {domain_name!r} is neither a coded-value nor a range domain")
 
 
-# Fixed byte widths of non-string types in geodatabase storage. The schema XML has no
-# lengths, so these fill them in for geodatabase and REST fields. Field types are read
-# from the data rather than hardcoded, because Esri adds new types; these widths are
-# set by the storage format and don't change.
-# GlobalID/GUID = 38 (a "{8-4-4-4-12}" string, braces included) is Esri's documented
-# width; it hasn't been checked against arcpy.ListFields().
+# Fixed byte widths of non-string types in geodatabase storage, for geodatabase and REST
+# fields. Checked against arcpy.ListFields() (ArcGIS Pro 3.5, 2026-12-01). GlobalID and
+# GUID are 38: a "{8-4-4-4-12}" string, braces included.
 _GDB_FIXED_FIELD_LENGTHS = {
     "OID": 4,
     "SmallInteger": 2,
     "Integer": 4,
+    "BigInteger": 8,
     "Single": 4,
     "Double": 8,
     "Date": 8,
+    "DateOnly": 8,
+    "TimeOnly": 8,
     "Geometry": 0,
     "GlobalID": 38,
     "GUID": 38,
@@ -182,41 +200,39 @@ def _resolve_gdb_length(field_type: str, declared_length: int | None) -> int | N
     return fixed_length if fixed_length is not None else (declared_length or None)
 
 
-# Fixed lengths for shapefiles (and a geodatabase whose schema XML can't be read).
-# Checked against arcpy.ListFields() on a real shapefile and one written by arcpy: only
-# OID, Geometry and Date have fixed lengths. A DBF stores numbers as text with a
-# declared width, and GDAL's width already matches arcpy's length, so numeric fields
-# use the declared width.
-_FALLBACK_FIXED_FIELD_LENGTHS = {
+# Fixed lengths for shapefiles. A DBF stores numbers as text with a declared width, which
+# is the length arcpy reports, so only OID, Geometry and Date have fixed lengths.
+_SHAPEFILE_FIXED_FIELD_LENGTHS = {
     "OID": 4,
     "Geometry": 0,
     "Date": 8,
 }
 
-# Types whose DBF width and decimal places are reported as precision and scale. Not yet
-# checked against arcpy.ListFields().
-_FALLBACK_NUMERIC_TYPES = ("Integer", "Single", "Double")
+# GDAL types for DBF numeric columns.
+_SHAPEFILE_NUMERIC_TYPES = ("Integer", "Integer64", "Real")
 
 
-def _normalize_fallback_type(field_type: str, declared_width: int | None) -> str:
-    """Map GDAL's generic type names to the names arcpy reports for a shapefile.
+def _shapefile_type(gdal_type: str, width: int, decimals: int) -> str:
+    """The type arcpy reports for a shapefile field.
 
-    Checked against arcpy.ListFields() on a shapefile written by arcpy:
-    - arcpy reports every shapefile integer as "Integer", including wide fields GDAL
-      reads as "Integer64".
-    - "Real" becomes "Double" when its declared width is over 7, otherwise "Single".
-      Esri stores more than 6 digits of precision as Double, and a Real field's
-      declared width is its precision + 1.
+    For numbers, arcpy goes by the DBF column's width and decimal places, not GDAL's type
+    (checked against arcpy.ListFields(), ArcGIS Pro 3.5, 2026-12-01):
+    - no decimals: width 1-4 SmallInteger, 5-10 Integer, 11 or more Double;
+    - decimals: width up to 8 Single, otherwise Double, except width 13 with 11 decimals
+      (arcpy's default FLOAT), which is Single.
+    Other types keep GDAL's name; String and Date already match Esri's.
     """
-    if field_type == "Integer64":
-        return "Integer"
-    if field_type == "Real" and declared_width:
-        return "Double" if declared_width > 7 else "Single"
-    return field_type
+    if gdal_type not in _SHAPEFILE_NUMERIC_TYPES:
+        return gdal_type
+    if decimals == 0:
+        if width <= 4:
+            return "SmallInteger"
+        return "Integer" if width <= 10 else "Double"
+    return "Single" if width <= 8 or (width, decimals) == (13, 11) else "Double"
 
 
-def _resolve_fallback_length(field_type: str, declared_width: int | None) -> int | None:
-    fixed_length = _FALLBACK_FIXED_FIELD_LENGTHS.get(field_type)
+def _resolve_shapefile_length(field_type: str, declared_width: int | None) -> int | None:
+    fixed_length = _SHAPEFILE_FIXED_FIELD_LENGTHS.get(field_type)
     return fixed_length if fixed_length is not None else (declared_width or None)
 
 
@@ -249,6 +265,10 @@ def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFr
     Strings take their length from the catalog; other types use the geodatabase's fixed
     widths. Precision and scale come from the catalog, so computed fields such as
     Shape.STArea() have none.
+
+    Raises:
+        ValueError: the XML can't be parsed or has no fields, or the table has a column
+            the XML doesn't list (other than Esri's hidden ones), whose type is unknown.
     """
     sde_layer = sde_readonly.read_sde_layer(connection_file, layer)
     try:
@@ -257,6 +277,10 @@ def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFr
         raise ValueError(f"Could not parse the field XML for {layer} in {connection_file}") from exc
     if fields is None:
         raise ValueError(f"No fields in the field XML for {layer} in {connection_file}")
+    listed = {f["name"].upper() for f in fields}
+    unlisted = sorted(set(sde_layer.columns) - listed - _SDE_INTERNAL_COLUMNS)
+    if unlisted:
+        raise ValueError(f"{layer} has columns its field XML doesn't list, so their types are unknown: {unlisted}")
 
     for f in fields:
         column = sde_layer.columns.get(f["name"].upper())
@@ -270,10 +294,10 @@ def _get_sde_schema(connection_file: Path | str, layer: str | None) -> pd.DataFr
 def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.DataFrame:
     """Return a dataset's schema as a dataframe with one row per field.
 
-    File Geodatabase, SDE and REST field types are Esri's literal type names (e.g.
-    "String", "Date", "GlobalID"), read from the source's own schema rather than a
-    hardcoded translation. Shapefiles (and a File Geodatabase whose schema XML can't be
-    read) use GDAL's field list, with types mapped to the names arcpy reports.
+    Types are the names arcpy reports (e.g. "String", "Date", "GlobalID"). SDE and REST
+    report them directly. A File Geodatabase's fields come from GDAL, with Esri's type
+    name from the schema XML where it lists the field. Shapefile types are worked out
+    from the DBF column, as arcpy does.
 
     The columns depend on what the source reports (see SCHEMA_COLUMNS):
     - SDE: all of them.
@@ -308,66 +332,104 @@ def get_dataset_schema(dataset: Path | str, layer: str | None = None) -> pd.Data
         return _to_schema_frame(rest_fields, _GDB_COLUMNS)
 
     ds, lyr = open_layer(dataset, layer)
-    is_gdb = ds.GetDriver().GetName() in _GDB_DRIVERS
+    if ds.GetDriver().GetName() in _GDB_DRIVERS:
+        return _get_gdb_schema(ds, lyr)
+    return _get_shapefile_schema(lyr)
 
-    if is_gdb:
-        esri_fields = _get_gdb_field_definitions(ds, lyr.GetName())
-        if esri_fields is not None:
-            defn = lyr.GetLayerDefn()
-            ogr_widths = {
-                defn.GetFieldDefn(i).GetName(): defn.GetFieldDefn(i).GetWidth()
-                for i in range(defn.GetFieldCount())
-            }
-            for f in esri_fields:
-                f["length"] = _resolve_gdb_length(f["type"], ogr_widths.get(f["name"]))
-                f["domain_definition"] = _get_gdal_domain_definition(ds, f["domain"]) if f["domain"] else None
-            return _to_schema_frame(esri_fields, _GDB_COLUMNS)
-        logger.warning(
-            f"Could not read the schema XML for {lyr.GetName()!r} in {dataset}; "
-            "falling back to GDAL's field list, whose types and system fields may not match Esri's"
-        )
 
-    oid_name = lyr.GetFIDColumn() or "FID"
-    records: list[dict[str, Any]] = [
-        {"name": oid_name, "type": "OID", "length": _resolve_fallback_length("OID", None), "nullable": False}
-    ]
+def _get_gdb_schema(ds: ogr.DataSource, lyr: ogr.Layer) -> pd.DataFrame:
+    """Build a File Geodatabase layer's schema from GDAL's field list.
+
+    GDAL reads the fields from the table itself, so the list is complete, with nullable,
+    alias and domain. The schema XML lists only fields with something non-default, so it's
+    used only for Esri's type name where it has one. Fields are in arcpy's order: ID,
+    geometry, then the rest.
+
+    Raises:
+        ValueError: a field's type has no Esri equivalent and the XML doesn't name it.
+    """
+    xml_fields = {f["name"]: f for f in _get_gdb_field_definitions(ds, lyr.GetName()) or []}
+
+    def xml_alias(name: str) -> str:
+        return xml_fields[name]["alias"] if name in xml_fields else name
 
     defn = lyr.GetLayerDefn()
+    oid_name = lyr.GetFIDColumn() or "OBJECTID"
+    records: list[dict[str, Any]] = [
+        {"name": oid_name, "type": "OID", "nullable": False, "alias": xml_alias(oid_name), "domain": None}
+    ]
     if lyr.GetGeomType() != ogr.wkbNone:
-        geometry_nullable = bool(defn.GetGeomFieldDefn(0).IsNullable()) if defn.GetGeomFieldCount() else None
+        geometry_name = lyr.GetGeometryColumn() or "Shape"
+        nullable = bool(defn.GetGeomFieldDefn(0).IsNullable()) if defn.GetGeomFieldCount() else None
         records.append(
             {
-                "name": "Shape",
+                "name": geometry_name,
                 "type": "Geometry",
-                "length": _resolve_fallback_length("Geometry", None),
-                "nullable": geometry_nullable,
+                "nullable": nullable,
+                "alias": xml_alias(geometry_name),
+                "domain": None,
             }
         )
 
     for i in range(defn.GetFieldCount()):
         fld = defn.GetFieldDefn(i)
-        width = fld.GetWidth()
-        field_type = _normalize_fallback_type(ogr.GetFieldTypeName(fld.GetType()), width)
-        is_numeric = field_type in _FALLBACK_NUMERIC_TYPES
+        name, width = fld.GetName(), fld.GetWidth()
+        gdal_type = (ogr.GetFieldTypeName(fld.GetType()), ogr.GetFieldSubTypeName(fld.GetSubType()))
+        if name in xml_fields:
+            field_type = xml_fields[name]["type"]
+        elif gdal_type == ("String", "None") and not width:
+            field_type = "GUID"
+        elif gdal_type in _GDB_TYPES_FROM_GDAL:
+            field_type = _GDB_TYPES_FROM_GDAL[gdal_type]
+        else:
+            raise ValueError(f"Field {name!r} in {lyr.GetName()!r} has GDAL type {gdal_type}, with no Esri equivalent")
         domain = fld.GetDomainName() or None
         records.append(
             {
-                "name": fld.GetName(),
+                "name": name,
                 "type": field_type,
-                "length": _resolve_fallback_length(field_type, width),
+                "length": width,
                 "nullable": bool(fld.IsNullable()),
-                "precision": width if is_numeric else None,
-                "scale": fld.GetPrecision() if is_numeric else None,
-                "alias": fld.GetAlternativeName() or fld.GetName(),
+                "alias": fld.GetAlternativeName() or name,
                 "domain": domain,
                 "domain_definition": _get_gdal_domain_definition(ds, domain) if domain else None,
             }
         )
 
     for record in records:
-        record.setdefault("alias", record["name"])
+        record["length"] = _resolve_gdb_length(record["type"], record.get("length"))
+        record.setdefault("domain_definition", None)
+    return _to_schema_frame(records, _GDB_COLUMNS)
 
-    return _to_schema_frame(records, _GDB_COLUMNS if is_gdb else _SHAPEFILE_COLUMNS)
+
+def _get_shapefile_schema(lyr: ogr.Layer) -> pd.DataFrame:
+    """Build a shapefile's schema from GDAL's field list, with the types, lengths,
+    precision and scale arcpy reports. arcpy lists an ID field and a Shape field that the
+    DBF doesn't store, so they're added."""
+    records: list[dict[str, Any]] = [
+        {"name": lyr.GetFIDColumn() or "FID", "type": "OID", "length": _resolve_shapefile_length("OID", None)}
+    ]
+    if lyr.GetGeomType() != ogr.wkbNone:
+        records.append({"name": "Shape", "type": "Geometry", "length": _resolve_shapefile_length("Geometry", None)})
+
+    defn = lyr.GetLayerDefn()
+    for i in range(defn.GetFieldCount()):
+        fld = defn.GetFieldDefn(i)
+        gdal_type, width, decimals = ogr.GetFieldTypeName(fld.GetType()), fld.GetWidth(), fld.GetPrecision()
+        field_type = _shapefile_type(gdal_type, width, decimals)
+        is_numeric = gdal_type in _SHAPEFILE_NUMERIC_TYPES
+        records.append(
+            {
+                "name": fld.GetName(),
+                "type": field_type,
+                "length": _resolve_shapefile_length(field_type, width),
+                # arcpy's precision is the DBF width, less one for the decimal point.
+                "precision": (width - 1 if decimals else width) if is_numeric else None,
+                "scale": decimals if is_numeric else None,
+            }
+        )
+
+    return _to_schema_frame(records, _SHAPEFILE_COLUMNS)
 
 
 def _plain_value(value: Any) -> Any:

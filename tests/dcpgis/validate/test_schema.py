@@ -1,5 +1,3 @@
-import logging
-
 import pandas as pd
 import pytest
 from osgeo import ogr
@@ -23,8 +21,8 @@ BORO_NM_DOMAIN = {
 
 def test_get_gdb_schema(temp_gdb_nonzipped):
     # Names, types and lengths match arcpy.ListFields() for this fixture (also checked on
-    # MapPLUTO). Nullable, alias and domain come from the geodatabase's schema XML; the
-    # ID, geometry and Shape_Length/Area fields have no alias there, so they get their name.
+    # MapPLUTO). The ID, geometry and Shape_Length/Area fields have no alias, so they get
+    # their name.
     expected_schema = pd.DataFrame(
         {
             "name": [
@@ -75,40 +73,46 @@ def test_get_gdb_schema(temp_gdb_nonzipped):
     assert_frame_equal(expected_schema, actual_schema, check_dtype=False)
 
 
-def test_get_gdb_schema_falls_back_when_native_xml_is_unavailable(temp_gdb_nonzipped, monkeypatch, caplog):
-    # If the schema XML can't be read, get_dataset_schema uses GDAL's field list instead
-    # of raising, and logs a warning that it did.
-    monkeypatch.setattr(validate_schema, "_get_gdb_field_definitions", lambda ds, layer_name: None)
+# arcpy.ListFields() on the field_types fixture (ArcGIS Pro 3.5): name, type, length,
+# nullable, alias, domain. arcpy calls the GUID type "Guid"; the readers use Esri's
+# esriFieldType name, "GUID", as the schema XML and REST do.
+FIELD_TYPES_FROM_ARCPY = [
+    ("OBJECTID", "OID", 4, False, "OBJECTID", None),
+    ("Shape", "Geometry", 0, True, "Shape", None),
+    ("Shape_Length", "Double", 8, True, "Shape_Length", None),
+    ("Shape_Area", "Double", 8, True, "Shape_Area", None),
+    ("f_text", "String", 30, True, "f_text", None),
+    ("f_short", "SmallInteger", 2, True, "f_short", "d_codes"),
+    ("f_long", "Integer", 4, True, "Long alias", None),
+    ("f_float", "Single", 4, True, "f_float", None),
+    ("f_double", "Double", 8, True, "f_double", None),
+    ("f_date", "Date", 8, True, "f_date", None),
+    ("f_guid", "GUID", 38, True, "f_guid", None),
+    ("f_bigint", "BigInteger", 8, True, "f_bigint", None),
+    ("f_dateonly", "DateOnly", 8, True, "f_dateonly", None),
+    ("f_timeonly", "TimeOnly", 8, True, "f_timeonly", None),
+    ("GlobalID", "GlobalID", 38, False, "GlobalID", None),
+    ("f_notnull", "Integer", 4, False, "f_notnull", None),
+]
 
-    with caplog.at_level(logging.WARNING, logger=validate_schema.__name__):
-        schema = validate_schema.get_dataset_schema(temp_gdb_nonzipped, layer="nyzd_one_row")
 
-    assert "falling back to GDAL's field list" in caplog.text
+def test_gdb_schema_matches_arcpy_for_every_field_type(field_types_gdb):
+    # Most of these fields were added with AddField and aren't in the schema XML, which
+    # only lists fields with something non-default. The reader must still return them all.
+    schema = validate_schema.get_dataset_schema(field_types_gdb, layer="field_types")
 
-    assert list(schema["name"]) == [
-        "OBJECTID",
-        "Shape",
-        "ZONEDIST",
-        "DT_ADDED",
-        "SOURCE",
-        "Boro_nm",
-        "DT_EDITED",
-        "EDITOR",
-        "Shape_Length",
-        "Shape_Area",
-    ]
-    by_name = schema.set_index("name")
-    assert by_name.loc["OBJECTID", "type"] == "OID"
-    assert by_name.loc["Shape", "type"] == "Geometry"
-    assert by_name.loc["ZONEDIST", "type"] == "String"
-    assert by_name.loc["ZONEDIST", "length"] == 15
-    # GDAL's field list reports the same nullable, alias and domain values as the XML.
-    assert not by_name.loc["OBJECTID", "nullable"]
-    assert by_name.loc["ZONEDIST", "nullable"]
-    assert by_name.loc["DT_ADDED", "alias"] == "Date Added"
-    assert by_name.loc["SOURCE", "alias"] == "SOURCE"
-    assert by_name.loc["Boro_nm", "domain"] == "DCMSCLBoro_name_1"
-    assert by_name.loc["Boro_nm", "domain_definition"] == BORO_NM_DOMAIN
+    rows = [(r.name, r.type, r.length, bool(r.nullable), r.alias, r.domain) for r in schema.itertuples(index=False)]
+    assert rows == FIELD_TYPES_FROM_ARCPY
+    assert schema.set_index("name").loc["f_short", "domain_definition"] == {"type": "coded", "values": {"1": "One"}}
+
+
+def test_gdb_fields_missing_from_the_schema_xml_are_kept(field_types_gdb):
+    ds, lyr = validate_schema.open_layer(field_types_gdb, "field_types")
+    xml_names = {f["name"] for f in validate_schema._get_gdb_field_definitions(ds, "field_types")}
+
+    schema_names = set(validate_schema.get_dataset_schema(field_types_gdb, layer="field_types")["name"])
+
+    assert {"f_text", "f_double", "f_guid"} <= schema_names - xml_names
 
 
 class _FakeFeature:
@@ -188,36 +192,37 @@ def test_get_shp_schema(temp_shp_nonzipped):
     assert_frame_equal(expected_schema, actual_schema, check_dtype=False)
 
 
-def test_normalize_fallback_type_narrows_real_above_width_7_to_double():
-    # A Real field's declared width is its precision + 1, so width > 7 matches Esri's
-    # rule that more than 6 digits of precision is stored as Double. Checked against
-    # arcpy.ListFields().
-    assert validate_schema._normalize_fallback_type("Real", 8) == "Double"
-    assert validate_schema._normalize_fallback_type("Real", 19) == "Double"
-
-
-def test_normalize_fallback_type_narrows_real_at_or_below_width_7_to_single():
-    assert validate_schema._normalize_fallback_type("Real", 7) == "Single"
-    assert validate_schema._normalize_fallback_type("Real", 4) == "Single"
-
-
-def test_normalize_fallback_type_collapses_integer64_to_integer():
-    # arcpy reports every shapefile integer as "Integer", even a 10-digit field GDAL
-    # reads as Integer64, and whether it was created as Short or Long.
-    assert validate_schema._normalize_fallback_type("Integer64", 10) == "Integer"
-
-
-def test_normalize_fallback_type_leaves_other_types_unchanged():
-    assert validate_schema._normalize_fallback_type("String", 50) == "String"
-    assert validate_schema._normalize_fallback_type("Integer", 4) == "Integer"
-    assert validate_schema._normalize_fallback_type("Date", None) == "Date"
+@pytest.mark.parametrize(
+    ("gdal_type", "width", "decimals", "expected"),
+    # What arcpy.ListFields() reported for shapefile fields with these DBF widths and
+    # decimal places (ArcGIS Pro 3.5, 2026-12-01).
+    [
+        ("Integer", 3, 0, "SmallInteger"),
+        ("Integer", 5, 0, "Integer"),
+        ("Integer", 6, 0, "Integer"),
+        ("Integer", 9, 0, "Integer"),
+        ("Integer64", 10, 0, "Integer"),
+        ("Integer64", 12, 0, "Double"),
+        ("Real", 4, 1, "Single"),
+        ("Real", 7, 2, "Single"),
+        ("Real", 8, 2, "Single"),
+        ("Real", 9, 3, "Double"),
+        ("Real", 13, 4, "Double"),
+        ("Real", 13, 11, "Single"),
+        ("Real", 15, 4, "Double"),
+        ("Real", 19, 11, "Double"),
+        ("String", 50, 0, "String"),
+        ("Date", 8, 0, "Date"),
+    ],
+)
+def test_shapefile_types_match_arcpy(gdal_type, width, decimals, expected):
+    assert validate_schema._shapefile_type(gdal_type, width, decimals) == expected
 
 
 def test_get_shp_schema_numeric_fields(tmp_path):
     # End-to-end check of the numeric type mapping, built with osgeo.ogr so the tests
-    # don't need arcpy. The widths match a shapefile written by arcpy, which reports a
-    # width-7 Real field as "Single", a width-16 Real field as "Double", and a 10-digit
-    # integer as "Integer".
+    # don't need arcpy. arcpy reports a width-7 decimal field as "Single", a width-16
+    # decimal field as "Double", and a 10-digit integer as "Integer".
     shp_path = tmp_path / "numeric_probe.shp"
     ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(str(shp_path))
     lyr = ds.CreateLayer("numeric_probe", geom_type=ogr.wkbPoint)
@@ -246,7 +251,7 @@ def test_get_shp_schema_numeric_fields(tmp_path):
     assert schema.loc["DoubleFld", "length"] == 16
     assert schema.loc["LongFld", "type"] == "Integer"
     assert schema.loc["LongFld", "length"] == 10
-    # Precision and scale are the DBF width and decimal places (not yet checked against arcpy).
-    assert (schema.loc["FloatFld", "precision"], schema.loc["FloatFld", "scale"]) == (7, 2)
-    assert (schema.loc["DoubleFld", "precision"], schema.loc["DoubleFld", "scale"]) == (16, 4)
+    # arcpy's precision is the DBF width, less one when there are decimal places.
+    assert (schema.loc["FloatFld", "precision"], schema.loc["FloatFld", "scale"]) == (6, 2)
+    assert (schema.loc["DoubleFld", "precision"], schema.loc["DoubleFld", "scale"]) == (15, 4)
     assert (schema.loc["LongFld", "precision"], schema.loc["LongFld", "scale"]) == (10, 0)
