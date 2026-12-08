@@ -1,0 +1,14 @@
+format_version: 1
+name: zoning_limited_height
+format: shp
+captured_from: zoning_limited_height.shp
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: FID, type: OID, length: 4, precision: null, scale: null}
+- {name: Shape, type: Geometry, length: 0, precision: null, scale: null}
+- {name: LHNAME, type: String, length: 50, precision: null, scale: null}
+- {name: LHLBL, type: String, length: 10, precision: null, scale: null}
+- {name: Shape_Leng, type: Double, length: 19, precision: 18, scale: 11}
+- {name: Shape_Area, type: Double, length: 19, precision: 18, scale: 11}
+domains: {}

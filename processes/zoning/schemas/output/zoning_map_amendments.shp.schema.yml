@@ -1,0 +1,17 @@
+format_version: 1
+name: zoning_map_amendments
+format: shp
+captured_from: zoning_map_amendments.shp
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: FID, type: OID, length: 4, precision: null, scale: null}
+- {name: Shape, type: Geometry, length: 0, precision: null, scale: null}
+- {name: EFFECTIVE, type: Date, length: 8, precision: null, scale: null}
+- {name: STATUS, type: String, length: 50, precision: null, scale: null}
+- {name: ULURPNO, type: String, length: 50, precision: null, scale: null}
+- {name: LUCATS, type: String, length: 10, precision: null, scale: null}
+- {name: PROJECT_NA, type: String, length: 100, precision: null, scale: null}
+- {name: Shape_Leng, type: Double, length: 19, precision: 18, scale: 11}
+- {name: Shape_Area, type: Double, length: 19, precision: 18, scale: 11}
+domains: {}

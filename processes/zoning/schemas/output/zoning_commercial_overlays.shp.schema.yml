@@ -1,0 +1,13 @@
+format_version: 1
+name: zoning_commercial_overlays
+format: shp
+captured_from: zoning_commercial_overlays.shp
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: FID, type: OID, length: 4, precision: null, scale: null}
+- {name: Shape, type: Geometry, length: 0, precision: null, scale: null}
+- {name: OVERLAY, type: String, length: 15, precision: null, scale: null}
+- {name: Shape_Leng, type: Double, length: 19, precision: 18, scale: 11}
+- {name: Shape_Area, type: Double, length: 19, precision: 18, scale: 11}
+domains: {}

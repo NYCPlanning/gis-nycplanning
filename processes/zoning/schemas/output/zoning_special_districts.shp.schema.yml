@@ -1,0 +1,14 @@
+format_version: 1
+name: zoning_special_districts
+format: shp
+captured_from: zoning_special_districts.shp
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: FID, type: OID, length: 4, precision: null, scale: null}
+- {name: Shape, type: Geometry, length: 0, precision: null, scale: null}
+- {name: SDNAME, type: String, length: 254, precision: null, scale: null}
+- {name: SDLBL, type: String, length: 10, precision: null, scale: null}
+- {name: Shape_Leng, type: Double, length: 19, precision: 18, scale: 11}
+- {name: Shape_Area, type: Double, length: 19, precision: 18, scale: 11}
+domains: {}

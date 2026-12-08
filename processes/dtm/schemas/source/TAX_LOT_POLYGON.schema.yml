@@ -1,0 +1,31 @@
+format_version: 1
+name: TAX_LOT_POLYGON
+format: rest
+captured_from: DTM_ETL_DAILY_view
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: OBJECTID, type: OID, length: 4, nullable: false, alias: OBJECTID, domain: null}
+- {name: Shape, type: Geometry, length: 0, nullable: null, alias: Shape, domain: null}
+- {name: BORO, type: String, length: 1, nullable: true, alias: BORO, domain: null}
+- {name: BLOCK, type: Integer, length: 4, nullable: true, alias: BLOCK, domain: null}
+- {name: LOT, type: SmallInteger, length: 2, nullable: true, alias: LOT, domain: null}
+- {name: BBL, type: String, length: 10, nullable: true, alias: BBL, domain: null}
+- {name: CONDO_FLAG, type: String, length: 1, nullable: true, alias: CONDO_FLAG, domain: null}
+- {name: REUC_FLAG, type: String, length: 1, nullable: true, alias: REUC_FLAG, domain: null}
+- {name: AIR_LOT_FLAG, type: String, length: 1, nullable: true, alias: AIR_LOT_FLAG, domain: null}
+- {name: SUB_LOT_FLAG, type: String, length: 1, nullable: true, alias: SUB_LOT_FLAG, domain: null}
+- {name: EASEMENT_FLAG, type: String, length: 1, nullable: true, alias: EASEMENT_FLAG, domain: null}
+- {name: LOT_NOTE, type: String, length: 255, nullable: true, alias: LOT_NOTE, domain: null}
+- {name: EFFECTIVE_TAX_YEAR, type: String, length: 255, nullable: true, alias: EFFECTIVE_TAX_YEAR, domain: null}
+- {name: BILL_BBL_FLAG, type: SmallInteger, length: 2, nullable: true, alias: BILL_BBL_FLAG, domain: null}
+- {name: NYCMAP_BLDG_FLAG, type: SmallInteger, length: 2, nullable: true, alias: NYCMAP_BLDG_FLAG, domain: null}
+- {name: CONVERSION_EXCEPTION_FLAG, type: SmallInteger, length: 2, nullable: true, alias: CONVERSION_EXCEPTION_FLAG, domain: null}
+- {name: VALUE_REFLECTED_OUT_FLAG, type: SmallInteger, length: 2, nullable: true, alias: VALUE_REFLECTED_OUT_FLAG, domain: null}
+- {name: CREATED_USER, type: String, length: 255, nullable: true, alias: CREATED_USER, domain: null}
+- {name: CREATED_DATE, type: Date, length: 8, nullable: true, alias: CREATED_DATE, domain: null}
+- {name: LAST_EDITED_USER, type: String, length: 255, nullable: true, alias: LAST_EDITED_USER, domain: null}
+- {name: LAST_EDITED_DATE, type: Date, length: 8, nullable: true, alias: LAST_EDITED_DATE, domain: null}
+- {name: Shape__Area, type: Double, length: 8, nullable: true, alias: Shape__Area, domain: null}
+- {name: Shape__Length, type: Double, length: 8, nullable: true, alias: Shape__Length, domain: null}
+domains: {}
