@@ -26,6 +26,7 @@ def export_feature_using_dict(
     sql_key: str | None = None,
     export_as_shapefile: bool = False,
     drop_global_id: bool = False,
+    domain_codes: bool = False,
 ) -> None:
     """
     Exports feature classes from a source to a destination using a dictionary to define parameters.
@@ -39,6 +40,8 @@ def export_feature_using_dict(
         src_prefix (str, optional): A prefix to be added to the source feature class names. Defaults to an empty string.
         sql_key (str | None, optional): The key in the dictionary that contains an optional SQL expression for filtering features during export. Defaults to None.
         export_as_shapefile (bool, optional): If True, exports the features as shapefiles. Defaults to False.
+        domain_codes (bool, optional): Shapefiles can't store domains, so by default fields with a coded-value
+            domain get the domain's descriptions. If True, they keep the stored codes. Defaults to False.
     """
     src_path = str(Path(src) / f"{src_prefix}{feature_info[src_key]}")
     out_name = feature_info[dst_key] + (".shp" if export_as_shapefile else "")
@@ -69,12 +72,26 @@ def export_feature_using_dict(
             field_mapping=fms,
         )
 
+    if export_as_shapefile and not domain_codes:
+        write_domain_descriptions(workspace=src, in_feature=src_path, out_feature=dst_path)
+
     in_count, out_count = inspect_data.get_record_count_comparison(dataset_1=src_path, dataset_2=dst_path)
 
     if out_count != in_count:
         logger.debug(
             f"Record count of {os.path.basename(dst_path)} changed from {in_count} to {out_count} during processing"
         )
+
+
+def write_domain_descriptions(workspace: str | Path, in_feature: str, out_feature: str) -> None:
+    """Replaces coded values in out_feature with their descriptions from in_feature's coded-value domains."""
+    domains = {d.name: d.codedValues for d in arcpy.da.ListDomains(str(workspace)) if d.domainType == "CodedValue"}
+    for field in arcpy.ListFields(in_feature):
+        if field.domain in domains:
+            descriptions = domains[field.domain]
+            with arcpy.da.UpdateCursor(out_feature, [field.name]) as cursor:
+                for (value,) in cursor:
+                    cursor.updateRow([descriptions.get(value, value)])
 
 
 def drop_fields_from_fc(workspace: str, feature_class: str, keep_fields: list) -> None:
