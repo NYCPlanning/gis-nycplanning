@@ -1,0 +1,14 @@
+format_version: 1
+name: zoning_limited_height
+format: gdb
+captured_from: nyc_zoning_features.gdb
+captured_at: '2026-12-08'
+strictness: strict
+fields:
+- {name: OBJECTID, type: OID, length: 4, nullable: false, alias: OBJECTID, domain: null}
+- {name: Shape, type: Geometry, length: 0, nullable: true, alias: Shape, domain: null}
+- {name: LHNAME, type: String, length: 50, nullable: true, alias: LHNAME, domain: null}
+- {name: LHLBL, type: String, length: 10, nullable: true, alias: LHLBL, domain: null}
+- {name: Shape_Length, type: Double, length: 8, nullable: true, alias: Shape_Length, domain: null}
+- {name: Shape_Area, type: Double, length: 8, nullable: true, alias: Shape_Area, domain: null}
+domains: {}

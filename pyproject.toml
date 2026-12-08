@@ -38,6 +38,11 @@ ignore_missing_imports = true
 module = "osgeo.*"
 ignore_missing_imports = true
 
+# Also ships with ArcGIS Pro's conda env without stubs; used to read SDE schemas.
+[[tool.mypy.overrides]]
+module = "pyodbc"
+ignore_missing_imports = true
+
 [[tool.mypy.overrides]]
 module = "experiments.*"
 ignore_errors = true
