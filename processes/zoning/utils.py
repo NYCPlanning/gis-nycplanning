@@ -72,7 +72,7 @@ def export_feature_using_dict(
             field_mapping=fms,
         )
 
-    if export_as_shapefile and not domain_codes:
+    if export_as_shapefile and not output_domain_codes:
         write_domain_descriptions(workspace=src, in_feature=src_path, out_feature=dst_path)
 
     in_count, out_count = inspect_data.get_record_count_comparison(dataset_1=src_path, dataset_2=dst_path)
