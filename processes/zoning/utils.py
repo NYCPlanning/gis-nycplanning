@@ -26,7 +26,7 @@ def export_feature_using_dict(
     sql_key: str | None = None,
     export_as_shapefile: bool = False,
     drop_global_id: bool = False,
-    domain_codes: bool = False,
+    output_domain_codes: bool = False,
 ) -> None:
     """
     Exports feature classes from a source to a destination using a dictionary to define parameters.
