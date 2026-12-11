@@ -9,7 +9,7 @@ The `processes/zoning` module prepares and distributes TRD-owned zoning products
 - The GIS Team conda environment (`gis-env`), which includes `arcpy`. See [Development Environment Setup](../../docs/wiki.md#development-environment-setup).
 - SDE connection files for the source database, in the folder set by `connection_file_path` in the global config
 - `[env]_config.yml` files for both the global config (`config/`) and the product config (`processes/zoning/config/`), created from their `template_config.yml`
-- Zoning data dictionaries (`.xlsx`, listed in `ZONING_DATA_DICTS` in `constants.py`) in `<open_data_staging_path>/zoning/_metadata_staging/`
+- Create updated zoning datadictionaries(`.xlsx`, listed in `ZONING_DATA_DICTS` in `constants.py`) using the [Create Metadata Release](https://github.com/NYCPlanning/data-engineering/actions/workflows/create_metadata_release.yml) Github Action and copy them to `/zoning/_metadata_staging/`
 
 ## How to run
 To run, establish `gis-nycplanning/` as your base directory and run `python processes/zoning/zoning.py --env prod` or `python processes/zoning/zoning.py --env dev` in your terminal.
