@@ -14,5 +14,6 @@ pandas-stubs>=2.2.3,<2.3
 # pinned to match the esri-bundled version.
 pytest==7.4.3
 pytest-cov>=5.0.0
-types-requests>=2.32
+# bounded to the 2.32.x line to match the pinned requests==2.32.3
+types-requests>=2.32,<2.33
 types-beautifulsoup4>=4.12

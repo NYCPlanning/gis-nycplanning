@@ -30,5 +30,9 @@ $condaExe = "$Env:ProgramFiles\ArcGIS\Pro\bin\Python\Scripts\conda.exe"
 # Change directory to the location of this script
 Set-Location $PSScriptRoot
 
+# Python loads the user site-packages (%APPDATA%\Python\Python3xx) ahead of the env's own,
+# so a stray `pip install --user` would override the env's pinned packages.
+$env:PYTHONNOUSERSITE = '1'
+
 & $condaExe run -n $envName --no-capture-output python $scriptName
 exit $LASTEXITCODE

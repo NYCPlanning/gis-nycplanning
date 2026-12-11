@@ -94,8 +94,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Some dev tools (mypy, types-*) exist only on conda-forge. Listing it last makes it a
-# fallback; listed first (plain -c conda-forge), it would replace Esri's openssl,
-# cryptography and vs2015_runtime with its own builds, breaking the environment.
+# fallback; listed first (plain -c conda-forge), it would replace Esri's openssl and
+# cryptography with its own builds, breaking the environment. vs2015_runtime is still
+# swapped for conda-forge's same-version build (mypy needs vc14_runtime); that is expected,
+# and the ruff/mypy pins in conda-requirements-dev.txt keep it at 14.38.
 Write-Output "`r`n>>> Installing dev tooling from $devRequirementsFile (esri, defaults, then conda-forge)..."
 & $defaultCondaExe install -n $EnvName --override-channels -c esri -c defaults -c conda-forge --file $devRequirementsFile --yes
 if ($LASTEXITCODE -ne 0) {
