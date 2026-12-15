@@ -7,5 +7,5 @@ numpy==1.26.4
 fiona==1.9.6
 # Declares existing dependencies rather than adding them -- listed so a future base that
 # drops either fails loudly at deploy time instead of silently at run time.
-requests==2.32.3
+requests==2.33.0
 beautifulsoup4==4.12.3
